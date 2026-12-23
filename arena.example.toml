@@ -1,0 +1,16 @@
+# Path configuration for one machine.
+# scripts/bootstrap.sh copies this file to arena.toml. Git ignores arena.toml.
+# Change the four roots if the defaults are not correct for your machine.
+
+[paths]
+# Development data: the train segment and the validation segment.
+data_root = "~/quant_arena_data"
+
+# Out-of-sample data. Only the final evaluation reads this root.
+sealed_root = "~/quant_arena_sealed"
+
+# One work directory for each run.
+rooms_root = "~/quant_arena_rooms"
+
+# Frozen snapshots and the results of the final evaluation.
+results_root = "~/quant_arena_results"

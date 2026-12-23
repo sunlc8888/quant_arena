@@ -1,0 +1,13 @@
+# Environment that uv creates.
+.venv/
+
+# Path configuration of this machine. scripts/bootstrap.sh creates it.
+arena.toml
+
+# Python caches.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# macOS.
+.DS_Store
