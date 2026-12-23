@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from nautilus_trader.backtest import BacktestEngine
 from nautilus_trader.backtest import BacktestEngineConfig
+from nautilus_trader.execution import BestPriceFillModel
 from nautilus_trader.execution import MakerTakerFeeModel
 from nautilus_trader.model import AccountType
 from nautilus_trader.model import CryptoPerpetual
@@ -54,6 +55,9 @@ def make_engine(
         default_leverage=rules.leverage_limit,
         # The template sends only market orders. Thus the maker rate has no effect.
         fee_model=MakerTakerFeeModel(rules.cost_rate, rules.cost_rate),
+        # Fill all of an order at the close. The default model fills only a quarter of the
+        # bar volume at the close and fills the remainder one tick worse.
+        fill_model=BestPriceFillModel(prob_fill_on_limit=1.0, prob_slippage=0.0),
         bar_execution=True,
     )
     for instrument in instruments:

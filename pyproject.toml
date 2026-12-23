@@ -20,7 +20,12 @@ dependencies = [
     "numba",
     # Leaderboard.
     "streamlit",
+    # Challenge files.
+    "pyyaml",
 ]
+
+[project.scripts]
+arena = "arena.cli:main"
 
 [dependency-groups]
 dev = ["pytest"]

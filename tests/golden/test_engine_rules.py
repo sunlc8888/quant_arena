@@ -168,6 +168,15 @@ def test_order_after_close_fills_after_funding() -> None:
 # ---------------------------------------------------------------------------------------
 # Facts about the engine that the adapter layer must know.
 # ---------------------------------------------------------------------------------------
+def test_large_order_fills_completely_at_the_close() -> None:
+    # Each bar of the small data set has a volume of 100. This order is 5 times larger.
+    result = run_scenario({(at(7, 30), "ETH"): D("500.000")})
+
+    # The cost rate contains the slippage. Thus the fill price does not change with the order size.
+    #   One fill: 500 at 2010.00. Fee: 500 * 2010 * 0.0006 = 603.
+    assert [(f.quantity, f.price, f.fee) for f in result.fills] == [(D("500.000"), D("2010.00"), D("603"))]
+
+
 def test_bars_with_the_same_timestamp_arrive_in_data_sequence() -> None:
     btc_first = run_scenario({})
     eth_first = run_scenario({}, eth_first=True)

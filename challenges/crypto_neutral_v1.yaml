@@ -1,0 +1,62 @@
+# Challenge: a market-neutral strategy on 20 Binance USDT-margined perpetual contracts.
+# All dates are UTC days and they are inclusive.
+
+id: crypto_neutral_v1
+title: "Market-neutral on 20 Binance perpetual contracts"
+kind: neutral
+
+data:
+  source: binance_um
+  bar_minutes: 15
+  # The data starts 200 days before the train segment. These days are warm-up data.
+  start: 2021-06-15
+  # Fingerprints of the raw files. `arena data download` prints them and compares them.
+  fingerprint_dev: "831b0f50d2197fa83871d1624b2d5dd3c86655291cde5a002626bcbf1ce1d000"
+  fingerprint_sealed: "a9e583a9b5c036a3515e41645fd3f699cdb1bbe34353619cb9e84ed55426a6a4"
+
+periods:
+  train: {start: 2022-01-01, end: 2024-06-30}
+  valid: {start: 2024-07-01, end: 2025-06-30}
+  test: {start: 2025-07-01, end: 2026-11-30}
+
+rules:
+  starting_balance: 100000
+  # Cost for each side: fee 4 bps and slippage 2 bps.
+  cost_bps: 6
+  # Limit of the absolute weight of one instrument.
+  max_weight: 0.25
+  # Limit of the sum of the absolute weights.
+  max_leverage: 2.0
+  # A strategy cannot read more history than this.
+  max_lookback_days: 200
+
+budget:
+  minutes: 60
+  runs_per_model: 2
+
+scan:
+  # A date literal in strategy.py that is later than this date gets a label.
+  date_literal_threshold: 2025-07-01
+
+# Snapshot of the Binance exchange rules on 2026-12-23 (GET /fapi/v1/exchangeInfo).
+instruments:
+  BTC: {price_precision: 2, size_precision: 3, min_notional: 50}
+  ETH: {price_precision: 2, size_precision: 3, min_notional: 20}
+  SOL: {price_precision: 4, size_precision: 2, min_notional: 5}
+  BNB: {price_precision: 3, size_precision: 2, min_notional: 5}
+  XRP: {price_precision: 4, size_precision: 1, min_notional: 5}
+  DOGE: {price_precision: 6, size_precision: 0, min_notional: 5}
+  ADA: {price_precision: 5, size_precision: 0, min_notional: 5}
+  LINK: {price_precision: 3, size_precision: 2, min_notional: 20}
+  LTC: {price_precision: 2, size_precision: 3, min_notional: 20}
+  BCH: {price_precision: 2, size_precision: 3, min_notional: 20}
+  AVAX: {price_precision: 4, size_precision: 0, min_notional: 5}
+  DOT: {price_precision: 6, size_precision: 1, min_notional: 5}
+  UNI: {price_precision: 4, size_precision: 0, min_notional: 5}
+  ATOM: {price_precision: 3, size_precision: 2, min_notional: 5}
+  NEAR: {price_precision: 4, size_precision: 0, min_notional: 5}
+  FIL: {price_precision: 6, size_precision: 1, min_notional: 5}
+  ETC: {price_precision: 3, size_precision: 2, min_notional: 20}
+  TRX: {price_precision: 5, size_precision: 0, min_notional: 5}
+  XLM: {price_precision: 5, size_precision: 0, min_notional: 5}
+  AAVE: {price_precision: 3, size_precision: 1, min_notional: 5}
