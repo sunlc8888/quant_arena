@@ -63,6 +63,8 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
 
     traded = float(output.fills["value"].sum())
     turnover = traded / float(equity.mean()) / years if equity.mean() > 0 else math.nan
+    # Net profit for each unit of traded value, in basis points.
+    profit_per_turnover = (equity[-1] - equity[0]) / traded * 10_000 if traded > 0 else math.nan
 
     variance = float(np.var(benchmark))
     if variance > 1e-18 and deviation > 1e-12:
@@ -83,6 +85,7 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
         "profit_factor": profit_factor,
         "profitable_months": profitable_months,
         "turnover": turnover,
+        "profit_per_turnover_bps": float(profit_per_turnover),
         "trades": float(len(output.fills)),
         "net_exposure": float(np.abs(net).mean()),
         "gross_exposure": float(gross.mean()),

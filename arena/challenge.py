@@ -80,6 +80,7 @@ class Challenge:
     id: str
     title: str
     kind: str  # "cta" or "neutral"
+    task: str  # the task text of GOAL.md
     source: str
     bar_minutes: int
     data_start: date
@@ -131,6 +132,7 @@ def load_challenge(challenge: str | Path) -> Challenge:
         id=raw["id"],
         title=raw["title"],
         kind=raw["kind"],
+        task=str(raw.get("task") or "").strip(),
         source=data["source"],
         bar_minutes=int(data["bar_minutes"]),
         data_start=data["start"],

@@ -9,6 +9,7 @@ funding, then the bridge sends the orders. The orders fill at the close of that 
 from __future__ import annotations
 
 import traceback
+from collections.abc import Callable
 
 import numpy as np
 from nautilus_trader.core import UUID4
@@ -28,7 +29,6 @@ from arena.engine.nautilus_ext.instruments import USDT
 from arena.engine.nautilus_ext.instruments import VENUE
 from arena.engine.template import NANOS_PER_MINUTE
 from arena.engine.template import LoadedStrategy
-from arena.engine.template import Market
 from arena.engine.template import MarketData
 from arena.engine.template import clean_weights
 
@@ -47,7 +47,8 @@ class WeightBridge(Strategy):
         config: StrategyConfig,
         *,
         contestant: LoadedStrategy,
-        market: Market,
+        market: object,
+        set_market_state: Callable[[int, dict[str, float], float], None],
         data: MarketData,
         instruments: dict[str, CryptoPerpetual],
         specs: dict[str, InstrumentSpec],
@@ -59,6 +60,7 @@ class WeightBridge(Strategy):
         super().__init__(config)
         self._contestant = contestant
         self._market = market
+        self._set_market_state = set_market_state
         self._data = data
         self._symbols = data.symbols
         self._instruments = [instruments[code] for code in self._symbols]
@@ -97,6 +99,10 @@ class WeightBridge(Strategy):
         self.rejected: list[str] = []
         self.fees = 0.0
         self.funding_cost = 0.0  # a positive value is a cost
+        # Profit from price changes, divided by the side of the position. Without fees and funding.
+        self.long_profit = 0.0
+        self.short_profit = 0.0
+        self._last_close: np.ndarray | None = None
         self.busted_at: int | None = None
         self.error: tuple[Exception, str] | None = None
 
@@ -104,6 +110,28 @@ class WeightBridge(Strategy):
     def quantities(self) -> np.ndarray:
         """Return the signed quantity of each instrument."""
         return self._qty.copy()
+
+    def _add_price_profit(self, close: np.ndarray) -> None:
+        """Add the profit of the positions since the last bar to the records, for each side."""
+        if self._last_close is not None:
+            profit = self._qty * (close - self._last_close)
+            self.long_profit += float(profit[self._qty > 0].sum())
+            self.short_profit += float(profit[self._qty < 0].sum())
+        self._last_close = close
+
+    def finish(self) -> None:
+        """Complete the records for the last instant of the segment.
+
+        The engine does the last bar and the last settlement, but no timer event comes then.
+        """
+        if self.busted_at is not None:
+            return
+        close = self._close[self._row0 + (self._end_ns - self._start_ns) // self._bar_ns]
+        self._add_price_profit(close)
+        funding_row = self._funding_row.get(self._end_ns)
+        if funding_row is not None:
+            rates = np.nan_to_num(self._data.funding_rates[funding_row])
+            self.funding_cost += float(np.dot(self._qty * close, rates))
 
     def on_start(self) -> None:
         # The first event is at start + 1 ns. Then one event comes for each bar.
@@ -129,6 +157,7 @@ class WeightBridge(Strategy):
         row = self._row0 + (now_ns - self._start_ns) // self._bar_ns
         close = self._close[row]
         equity = self.portfolio.equity(VENUE)[USDT].as_double()
+        self._add_price_profit(close)
 
         funding_row = self._funding_row.get(now_ns)
         if funding_row is not None:
@@ -149,7 +178,7 @@ class WeightBridge(Strategy):
 
     def _rebalance(self, now_ns: int, row: int, close: np.ndarray, equity: float) -> None:
         weights = self._qty * close / equity
-        self._market._set(now_ns, dict(zip(self._symbols, weights.tolist(), strict=True)), equity)
+        self._set_market_state(now_ns, dict(zip(self._symbols, weights.tolist(), strict=True)), equity)
         raw = self._contestant.instance.on_rebalance(self._market.ts, self._market)
         self.rebalances += 1
         if raw is None:

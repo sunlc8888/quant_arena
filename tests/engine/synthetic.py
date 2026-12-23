@@ -51,6 +51,7 @@ def make_challenge(
         id="synthetic",
         title="synthetic",
         kind="cta",
+        task="A task for tests.",
         source="synthetic",
         bar_minutes=15,
         data_start=date(2023, 6, 1),

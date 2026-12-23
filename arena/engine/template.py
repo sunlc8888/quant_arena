@@ -6,11 +6,14 @@ NautilusTrader. It gets the market data only through the ``market`` object.
 
 from __future__ import annotations
 
-import importlib.util
+import contextlib
 import math
+import os
 import sys
+import types
 import uuid
 from collections.abc import Callable
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +24,8 @@ from arena.challenge import INTERVAL_MINUTES
 from arena.challenge import Challenge
 
 NANOS_PER_MINUTE = 60 * 1_000_000_000
+# Each run of a strategy file gets a module name with this prefix.
+STRATEGY_MODULE_PREFIX = "arena_strategy_"
 
 # The fields that ``market.history`` can return.
 FIELDS = ("open", "high", "low", "close", "volume", "quote_volume", "trades", "taker_buy_volume")
@@ -119,86 +124,159 @@ class MarketData:
         return arrays
 
 
-class Market:
-    """The view of the market that a strategy gets at one decision time.
+def make_market(
+    data: MarketData,
+    default_interval: str,
+    default_bars: int,
+    max_lookback_days: int,
+) -> tuple[object, Callable[[int, dict[str, float], float], None]]:
+    """Make the ``market`` object of one run, and the function that sets its decision time.
 
-    All the data that this object returns is from bars that closed at ``ts`` or before it.
+    The object has no attribute that refers to the market data. The data is only in the
+    closures of its methods. Thus a strategy cannot get the full arrays by accident.
+    ``arena check`` reports code that reads the internals of an object.
     """
+    symbols = tuple(data.symbols)
+    state: dict[str, object] = {
+        "now_ns": 0,
+        "ts": pd.Timestamp(0, tz="UTC"),
+        "positions": dict.fromkeys(symbols, 0.0),
+        "equity": 0.0,
+    }
 
-    def __init__(
-        self,
-        data: MarketData,
-        default_interval: str,
-        default_bars: int,
-        max_lookback_days: int,
-    ) -> None:
-        self._data = data
-        self._default_interval = default_interval
-        self._default_bars = default_bars
-        self._max_lookback_days = max_lookback_days
-        self._now_ns = 0
-        #: The instrument codes, for example ["BTC", "ETH", ...].
-        self.symbols: list[str] = list(data.symbols)
-        #: The decision time (UTC). It is the close time of the newest bar.
-        self.ts: pd.Timestamp = pd.Timestamp(0, tz="UTC")
-        #: The current weight of each instrument: position value / equity.
-        self.positions: dict[str, float] = dict.fromkeys(self.symbols, 0.0)
-        #: The current equity in USDT.
-        self.equity: float = 0.0
+    class Market:
+        """The view of the market that a strategy gets at one decision time.
 
-    def _set(self, now_ns: int, positions: dict[str, float], equity: float) -> None:
-        self._now_ns = now_ns
-        self.ts = pd.Timestamp(now_ns, tz="UTC")
-        self.positions = positions
-        self.equity = equity
-
-    def history(self, field: str = "close", interval: str | None = None, bars: int | None = None) -> pd.DataFrame:
-        """Return the last ``bars`` bars of a field as a table.
-
-        The index is the close time of each bar. The columns are the instrument codes.
-        The last row is the newest bar that closed at ``ts`` or before it.
-        If ``interval`` or ``bars`` is not given, the values that the strategy declares apply.
+        All the data that this object returns is from bars that closed at ``ts`` or before it.
         """
-        if field not in FIELDS:
-            raise StrategyError(f"Unknown field {field!r}. Use one of: {', '.join(FIELDS)}.")
-        interval = interval or self._default_interval
-        if interval not in INTERVAL_MINUTES:
-            raise StrategyError(f"Unknown interval {interval!r}. Use one of: {', '.join(INTERVAL_MINUTES)}.")
-        bars = self._default_bars if bars is None else int(bars)
-        if bars <= 0:
-            raise StrategyError("bars must be a positive number.")
-        if bars * INTERVAL_MINUTES[interval] > self._max_lookback_days * 1440:
-            raise StrategyError(
-                f"{bars} bars of {interval} is more than the limit of {self._max_lookback_days} days of history.",
+
+        __slots__ = ()
+
+        @property
+        def symbols(self) -> list[str]:
+            """The instrument codes, for example ["BTC", "ETH", ...]. Each read gives a new list."""
+            return list(symbols)
+
+        @property
+        def ts(self) -> pd.Timestamp:
+            """The decision time (UTC). It is the close time of the newest bar."""
+            return state["ts"]
+
+        @property
+        def positions(self) -> dict[str, float]:
+            """The current weight of each instrument: position value / equity."""
+            return dict(state["positions"])
+
+        @property
+        def equity(self) -> float:
+            """The current equity in USDT."""
+            return state["equity"]
+
+        def history(self, field: str = "close", interval: str | None = None, bars: int | None = None) -> pd.DataFrame:
+            """Return the last ``bars`` bars of a field as a table.
+
+            The index is the close time of each bar. The columns are the instrument codes.
+            The last row is the newest bar that closed at ``ts`` or before it.
+            If ``interval`` or ``bars`` is not given, the values that the strategy declares apply.
+            """
+            if field not in FIELDS:
+                raise StrategyError(f"Unknown field {field!r}. Use one of: {', '.join(FIELDS)}.")
+            interval = interval or default_interval
+            if interval not in INTERVAL_MINUTES:
+                raise StrategyError(f"Unknown interval {interval!r}. Use one of: {', '.join(INTERVAL_MINUTES)}.")
+            bars = default_bars if bars is None else int(bars)
+            if bars <= 0:
+                raise StrategyError("bars must be a positive number.")
+            if bars * INTERVAL_MINUTES[interval] > max_lookback_days * 1440:
+                raise StrategyError(
+                    f"{bars} bars of {interval} is more than the limit of {max_lookback_days} days of history.",
+                )
+            arrays = data.bars(interval)
+            stop = int(np.searchsorted(arrays.ts_ns, state["now_ns"], side="right"))
+            start = max(0, stop - bars)
+            # The copy makes sure that a strategy cannot change the arrays of the platform.
+            return pd.DataFrame(
+                arrays.values[field][start:stop].copy(),
+                index=arrays.index[start:stop],
+                columns=list(symbols),
             )
-        arrays = self._data.bars(interval)
-        stop = int(np.searchsorted(arrays.ts_ns, self._now_ns, side="right"))
-        start = max(0, stop - bars)
-        # The copy makes sure that a strategy cannot change or read the full arrays.
-        return pd.DataFrame(
-            arrays.values[field][start:stop].copy(),
-            index=arrays.index[start:stop],
-            columns=self.symbols,
-        )
 
-    def funding(self, bars: int = 1) -> pd.DataFrame:
-        """Return the last ``bars`` funding settlements at ``ts`` or before it.
+        def funding(self, bars: int = 1) -> pd.DataFrame:
+            """Return the last ``bars`` funding settlements at ``ts`` or before it.
 
-        The index is the settlement time. The columns are the instrument codes.
-        A value is NaN if the instrument had no settlement at that time.
-        """
-        bars = int(bars)
-        if bars <= 0:
-            raise StrategyError("bars must be a positive number.")
-        if bars > self._max_lookback_days * 24:
-            raise StrategyError(f"{bars} settlements is more than the limit of history.")
-        stop = int(np.searchsorted(self._data.funding_ts_ns, self._now_ns, side="right"))
-        start = max(0, stop - bars)
-        return pd.DataFrame(
-            self._data.funding_rates[start:stop].copy(),
-            index=self._data.funding_index[start:stop],
-            columns=self.symbols,
-        )
+            The index is the settlement time. The columns are the instrument codes.
+            A value is NaN if the instrument had no settlement at that time.
+            """
+            bars = int(bars)
+            if bars <= 0:
+                raise StrategyError("bars must be a positive number.")
+            if bars > max_lookback_days * 24:
+                raise StrategyError(f"{bars} settlements is more than the limit of history.")
+            stop = int(np.searchsorted(data.funding_ts_ns, state["now_ns"], side="right"))
+            start = max(0, stop - bars)
+            return pd.DataFrame(
+                data.funding_rates[start:stop].copy(),
+                index=data.funding_index[start:stop],
+                columns=list(symbols),
+            )
+
+    def set_state(now_ns: int, positions: dict[str, float], equity: float) -> None:
+        state["now_ns"] = now_ns
+        state["ts"] = pd.Timestamp(now_ns, tz="UTC")
+        state["positions"] = positions
+        state["equity"] = equity
+
+    return Market(), set_state
+
+
+def _is_inside(path: str | None, directory: Path) -> bool:
+    if not path:
+        return False
+    try:
+        return Path(path).resolve().is_relative_to(directory)
+    except (OSError, ValueError):
+        return False
+
+
+def purge_strategy_modules(directory: Path) -> None:
+    """Remove the modules of a strategy directory from the module cache.
+
+    Without this step, a helper module of one run stays in memory for the subsequent run,
+    and the helper module of one room can replace that of a different room.
+    """
+    directory = Path(directory).resolve()
+    for name, module in list(sys.modules.items()):
+        if name == "arena" or name.startswith("arena."):
+            continue
+        spec = getattr(module, "__spec__", None)
+        locations = list(getattr(spec, "submodule_search_locations", None) or [])
+        if (
+            name.startswith(STRATEGY_MODULE_PREFIX)
+            or _is_inside(getattr(module, "__file__", None), directory)
+            or any(_is_inside(location, directory) for location in locations)
+        ):
+            del sys.modules[name]
+
+
+@contextlib.contextmanager
+def strategy_environment(directory: Path) -> Iterator[None]:
+    """Prepare the process for the code of one strategy directory, and clean it afterward.
+
+    The work directory is the strategy directory, thus the code can load files from its room.
+    The directory is on the import path only during the run.
+    """
+    directory = Path(directory).resolve()
+    previous = Path.cwd()
+    purge_strategy_modules(directory)
+    sys.path.insert(0, str(directory))
+    os.chdir(directory)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+        with contextlib.suppress(ValueError):
+            sys.path.remove(str(directory))
+        purge_strategy_modules(directory)
 
 
 @dataclass
@@ -212,23 +290,28 @@ class LoadedStrategy:
     path: Path
 
 
-def load_strategy(path: Path, challenge: Challenge) -> LoadedStrategy:
-    """Import ``strategy.py``, make a new ``Strategy`` instance, and examine its declarations.
+def load_strategy(path: Path, challenge: Challenge, source: bytes | None = None) -> LoadedStrategy:
+    """Run the code of ``strategy.py``, make a new ``Strategy`` instance, and examine its declarations.
 
-    Each call imports the file again. Thus each backtest run starts with a clean state.
-    The caller must set the work directory to the directory of the file before this call.
+    Each call runs the code again. Thus each backtest run starts with a clean state.
+    If ``source`` is given, the function runs that text and does not read the file. A command
+    reads the file one time and uses the same text for all its runs and for the snapshot.
+    Call this function in ``strategy_environment`` if the strategy has helper modules.
     """
     path = Path(path).resolve()
-    if not path.is_file():
-        raise StrategyError(f"The strategy file {path} does not exist.")
-    spec = importlib.util.spec_from_file_location(f"arena_strategy_{uuid.uuid4().hex}", path)
-    module = importlib.util.module_from_spec(spec)
-    directory = str(path.parent)
-    if directory not in sys.path:
-        sys.path.insert(0, directory)
+    if source is None:
+        if not path.is_file():
+            raise StrategyError(f"The strategy file {path} does not exist.")
+        source = path.read_bytes()
+    name = f"{STRATEGY_MODULE_PREFIX}{uuid.uuid4().hex}"
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    # Some libraries, for example dataclasses and pickle, look for the module in this table.
+    sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        exec(compile(source, str(path), "exec"), module.__dict__)  # noqa: S102
     except Exception as error:
+        sys.modules.pop(name, None)
         raise StrategyError(f"The import of {path.name} failed: {type(error).__name__}: {error}") from error
 
     cls = getattr(module, "Strategy", None)

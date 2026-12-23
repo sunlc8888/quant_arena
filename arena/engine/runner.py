@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import contextlib
-import os
 import time
-from collections.abc import Iterator
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -29,24 +26,14 @@ from arena.engine.nautilus_ext.instruments import perpetual
 from arena.engine.nautilus_ext.venue import ExecutionRules
 from arena.engine.nautilus_ext.venue import make_engine
 from arena.engine.template import NANOS_PER_MINUTE
-from arena.engine.template import Market
 from arena.engine.template import MarketData
 from arena.engine.template import StrategyError
 from arena.engine.template import load_strategy
+from arena.engine.template import make_market
+from arena.engine.template import strategy_environment
 
 # The market data of a challenge, kept in memory between the runs of one process.
 _DATA_CACHE: dict[tuple[str, bool], MarketData] = {}
-
-
-@contextlib.contextmanager
-def working_directory(directory: Path) -> Iterator[None]:
-    """Set the work directory for the strategy code. Thus it can load files from its room."""
-    previous = Path.cwd()
-    os.chdir(directory)
-    try:
-        yield
-    finally:
-        os.chdir(previous)
 
 
 def load_market_data(challenge: Challenge, paths: Paths, with_sealed: bool = False) -> MarketData:
@@ -85,6 +72,7 @@ def run_engine(
     end_ns: int,
     cost_multiplier: int = 1,
     tearsheet_path: Path | None = None,
+    strategy_source: bytes | None = None,
 ) -> BacktestOutput:
     """Run one backtest with data that is in memory.
 
@@ -110,13 +98,19 @@ def run_engine(
     )
     try:
         engine.add_data([*bars, *funding])
-        with working_directory(strategy_path.parent):
-            loaded = load_strategy(strategy_path, challenge)
-            market = Market(data, loaded.interval, loaded.lookback_bars, rules.max_lookback_days)
+        with strategy_environment(strategy_path.parent):
+            loaded = load_strategy(strategy_path, challenge, strategy_source)
+            market, set_market_state = make_market(
+                data,
+                loaded.interval,
+                loaded.lookback_bars,
+                rules.max_lookback_days,
+            )
             bridge = WeightBridge(
                 StrategyConfig(),
                 contestant=loaded,
                 market=market,
+                set_market_state=set_market_state,
                 data=data,
                 instruments=instruments,
                 specs=challenge.instruments,
@@ -134,15 +128,23 @@ def run_engine(
             raise StrategyError(f"The strategy code failed: {type(error).__name__}: {error}\n{trace}")
 
         final_equity = engine.portfolio.equity(VENUE)[USDT].as_double()
+        bridge.finish()
         # The bridge follows the positions from the fills. Compare them with those of the engine.
         held = dict.fromkeys(challenge.symbols, 0.0)
+        entry = dict.fromkeys(challenge.symbols, 0.0)
         for position in engine.cache.positions_open():
-            held[str(position.instrument_id).split("USDT")[0]] = float(position.signed_qty)
+            code = str(position.instrument_id).split("USDT")[0]
+            held[code] = float(position.signed_qty)
+            entry[code] = float(position.avg_px_open)
         if not np.allclose(bridge.quantities, [held[code] for code in challenge.symbols], atol=1e-9):
             raise RuntimeError("The positions of the bridge and of the engine are not the same.")
 
         base = data.bars(f"{challenge.bar_minutes}m")
         row0 = int(np.searchsorted(base.ts_ns, start_ns))
+        last_close = base.values["close"][int(np.searchsorted(base.ts_ns, end_ns))]
+        unrealized = sum(
+            held[code] * (float(last_close[index]) - entry[code]) for index, code in enumerate(challenge.symbols)
+        )
         equity, positions, fills = build_tables(
             bridge,
             challenge.symbols,
@@ -153,8 +155,12 @@ def run_engine(
             end_ns,
             final_equity,
         )
+        tearsheet_error = None
         if tearsheet_path is not None:
-            write_tearsheet(engine, tearsheet_path, f"{challenge.id} {period}")
+            try:
+                write_tearsheet(engine, tearsheet_path, f"{challenge.id} {period}")
+            except Exception as error:  # noqa: BLE001  The report is optional. The results are not.
+                tearsheet_error = f"{type(error).__name__}: {error}"
     finally:
         engine.dispose()
 
@@ -168,9 +174,15 @@ def run_engine(
         "rejected_reasons": sorted(set(bridge.rejected))[:5],
         "fees": bridge.fees,
         "funding_cost": bridge.funding_cost,
+        # Profit from price changes for each side, without fees and funding.
+        "long_profit": bridge.long_profit,
+        "short_profit": bridge.short_profit,
+        # Profit of the positions that are open at the end, at the last close.
+        "unrealized_pnl_end": 0.0 if bridge.busted_at is not None else unrealized,
         "busted": bridge.busted_at is not None,
         "busted_at": None if bridge.busted_at is None else pd.Timestamp(bridge.busted_at, tz="UTC").isoformat(),
         "cost_multiplier": cost_multiplier,
+        "tearsheet_error": tearsheet_error,
         "days": (end_ns - start_ns) // NANOS_PER_DAY,
         "elapsed_seconds": round(time.perf_counter() - started, 3),
     }
@@ -197,6 +209,7 @@ def run_backtest(
     allow_sealed: bool = False,
     cost_multiplier: int = 1,
     tearsheet_path: Path | None = None,
+    strategy_source: bytes | None = None,
 ) -> BacktestOutput:
     """Run one backtest on a segment: "train", "valid", or "test".
 
@@ -226,4 +239,5 @@ def run_backtest(
         end_ns=end_ns,
         cost_multiplier=cost_multiplier,
         tearsheet_path=tearsheet_path,
+        strategy_source=strategy_source,
     )

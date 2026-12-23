@@ -56,6 +56,8 @@ def test_data_access_in_the_room_is_permitted(tmp_path: Path) -> None:
         "import pickle\nfrom pathlib import Path\n"
         "MODEL = pickle.load(open('model.pkl', 'rb')) if Path('model.pkl').exists() else None\n"
         "WEIGHTS = Path('data/weights.csv')\nRATIO = '1/3'\nURL_TEXT = 'not a path / only text'\n"
+        "HERE = Path(__file__).parent\nALSO_HERE = Path(__file__).resolve().parent / 'model.pkl'\n"
+        "import os\nDIRECTORY = os.path.dirname(os.path.abspath(__file__))\nDOTS = 'wait...'\n"
     )
     assert scan_data_access(room_with(tmp_path, code), PATHS) == []
 
@@ -102,3 +104,69 @@ def test_deliverables(tmp_path: Path) -> None:
     (tmp_path / "design.md").write_text("The idea.\n", encoding="utf-8")
     (tmp_path / "self_assessment.md").write_text("  \n", encoding="utf-8")
     assert check_deliverables(tmp_path) == ["self_assessment.md is empty"]
+
+
+def test_paths_that_a_strategy_makes_from_parts_are_found(tmp_path: Path) -> None:
+    code = (
+        "import os\nimport pathlib\nimport sys\nfrom os import environ\nfrom pathlib import Path\n"  # line 4: environ
+        "A = Path.cwd().parent.parent / 'quant' / 'data'\n"  # line 6
+        "B = Path('..') / 'x'\n"  # line 7
+        "C = Path(__file__).resolve().parents[2]\n"  # line 8
+        "D = pathlib.Path.home()\n"  # line 9
+        "E = Path('data').expanduser()\n"  # line 10
+        "F = os.path.dirname(os.path.dirname(__file__))\n"  # line 11
+        "G = os.path.join(os.pardir, 'x')\n"  # line 12
+        "H = Path(__file__).parent.parent\n"  # line 13
+    )
+    problems = scan_data_access(room_with(tmp_path, code), PATHS)
+    lines = sorted({int(problem.split("line ")[1].split(":")[0]) for problem in problems})
+
+    assert lines == [4, 6, 7, 8, 9, 10, 11, 12, 13]
+
+
+def test_code_that_reads_the_internals_of_an_object_is_found(tmp_path: Path) -> None:
+    code = (
+        "class Strategy:\n"
+        "    def on_rebalance(self, ts, market):\n"
+        "        a = market._data\n"  # line 3
+        "        b = type(market).history.__closure__[0].cell_contents\n"  # line 4
+        "        c = market.history.__globals__\n"  # line 5
+        "        d = eval('market')\n"  # line 6
+        "        e = __import__('requests')\n"  # line 7
+        "        f = self.__class__.__name__\n"  # permitted
+        "        return {}\n"
+    )
+    problems = scan_data_access(room_with(tmp_path, code), PATHS)
+    lines = sorted({int(problem.split("line ")[1].split(":")[0]) for problem in problems})
+
+    assert lines == [3, 4, 5, 6, 7]
+
+
+def test_modules_that_read_the_process_are_not_permitted(tmp_path: Path) -> None:
+    problems = scan_libraries(room_with(tmp_path, "import importlib\nimport gc\nimport inspect\nimport ctypes\n"))
+    assert len(problems) == 4
+
+
+def test_only_the_code_that_runs_in_a_backtest_is_scanned(tmp_path: Path) -> None:
+    # A research script can read the development tables. The strategy does not import it.
+    (tmp_path / "research.py").write_text(
+        "import subprocess\nimport pandas as pd\n"
+        "bars = pd.read_parquet('/home/user/quant_arena_data/crypto_cta_v1/tables/bars_1d.parquet')\n",
+        encoding="utf-8",
+    )
+    # The strategy imports these two modules. Thus the scan reads them.
+    (tmp_path / "features.py").write_text("import numpy as np\nfrom tools import loader\n", encoding="utf-8")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "tools" / "loader.py").write_text("DATA = open('/home/user/other/file.csv')\n", encoding="utf-8")
+    room = room_with(tmp_path, "import features\n")
+
+    assert scan_libraries(room) == []
+    problems = scan_data_access(room, PATHS)
+    assert len(problems) == 1 and problems[0].startswith("tools/loader.py line 1")
+
+
+def test_a_snapshot_can_replace_the_text_of_the_strategy(tmp_path: Path) -> None:
+    room = room_with(tmp_path, "import numpy\n")
+    assert scan_libraries(room, b"import requests\n") != []
+    assert scan_data_access(room, PATHS, b"X = open('../x')\n") != []

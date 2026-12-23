@@ -46,7 +46,7 @@ def test_target_weights_become_orders_and_funding_uses_the_old_position(tmp_path
         tmp_path,
         HALF_BTC,
         step(40000.0, 44000.0, START + 12 * HOUR),
-        funding=[("BTC", "0.0001", START + 8 * HOUR, 8), ("BTC", "0.0002", DAY1, 8)],
+        funding=[("BTC", "0.0001", START + 8 * HOUR, 8), ("BTC", "0.0002", DAY1, 8), ("BTC", "0.0001", END, 8)],
         challenge=make_challenge(max_weight=1.0),
     )
 
@@ -56,6 +56,8 @@ def test_target_weights_become_orders_and_funding_uses_the_old_position(tmp_path
     #   - 11 (funding at 00:00: the OLD position 1.25 * 44000 * 0.0002) + 1.25 * 4000 = 104954.
     #   The target quantity is trunc(0.5 * 104954 / 44000, 3 decimals) = 1.192.
     #   The order is a sale of 0.058 at 44000: value 2552, fee 1.5312.
+    # End: the last settlement uses the new position: 1.192 * 44000 * 0.0001 = 5.2448.
+    #   The equity is 104954 - 1.5312 - 5.2448 = 104947.224.
     fills = output.fills
     assert fills["ts"].astype("int64").tolist() == [START + 1, DAY1 + 1]  # 1 ns after the close
     assert fills["side"].tolist() == ["BUY", "SELL"]
@@ -65,16 +67,23 @@ def test_target_weights_become_orders_and_funding_uses_the_old_position(tmp_path
 
     # Daily marks: the start, day 1 (before its rebalance), and the end.
     assert output.equity["ts"].astype("int64").tolist() == [START, DAY1, END]
-    assert output.equity["equity"].tolist() == pytest.approx([100000.0, 104954.0, 104952.4688])
+    assert output.equity["equity"].tolist() == pytest.approx([100000.0, 104954.0, 104947.224])
 
     btc = output.positions[output.positions["symbol"] == "BTC"]
     assert btc["quantity"].tolist() == pytest.approx([0.0, 1.25, 1.192])
-    assert btc["weight"].tolist() == pytest.approx([0.0, 1.25 * 44000 / 104954.0, 1.192 * 44000 / 104952.4688])
+    assert btc["weight"].tolist() == pytest.approx([0.0, 1.25 * 44000 / 104954.0, 1.192 * 44000 / 104947.224])
 
     assert output.stats["rebalances"] == 2  # at the start and at day 1, not at the end
-    assert output.stats["funding_cost"] == pytest.approx(16.0)
+    # The records contain all three settlements, also the one at the last instant.
+    assert output.stats["funding_cost"] == pytest.approx(5.0 + 11.0 + 5.2448)
     assert output.stats["fees"] == pytest.approx(31.5312)
     assert output.stats["rejected_orders"] == 0
+    # The position was long at all times. The price went from 40000 to 44000 with 1.25 BTC.
+    assert output.stats["long_profit"] == pytest.approx(1.25 * 4000.0)
+    assert output.stats["short_profit"] == 0.0
+    # Identity: price profit - fees - funding = change of the equity.
+    change = output.stats["long_profit"] + output.stats["short_profit"] - output.stats["fees"] - output.stats["funding_cost"]
+    assert change == pytest.approx(104947.224 - 100000.0)
 
 
 def test_weight_limits(tmp_path: Path) -> None:

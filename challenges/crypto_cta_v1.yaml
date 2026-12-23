@@ -5,6 +5,12 @@ id: crypto_cta_v1
 title: "CTA on 20 Binance perpetual contracts"
 kind: cta
 
+# The task text of GOAL.md. The contestant models read it.
+task: |
+  在固定的 20 个币安 U 本位永续合约上，开发你认为最好的 CTA 策略。
+
+  CTA 策略根据每个标的自己的价格和成交量的时间序列做决策，例如趋势跟踪、突破、均值回归和市场状态切换。你可以把几种方法组合起来。策略可以做多，也可以做空。策略允许有方向性的净敞口。
+
 data:
   source: binance_um
   bar_minutes: 15

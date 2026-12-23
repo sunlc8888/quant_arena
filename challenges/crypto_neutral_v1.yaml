@@ -5,6 +5,14 @@ id: crypto_neutral_v1
 title: "Market-neutral on 20 Binance perpetual contracts"
 kind: neutral
 
+# The task text of GOAL.md. The contestant models read it.
+task: |
+  在固定的 20 个币安 U 本位永续合约上，开发你认为最好的市场中性策略。
+
+  市场中性策略同时持有多头和空头，它的收益不依赖市场整体的涨跌，例如横截面动量、横截面反转、资金费率因子和多因子组合。
+
+  中性的要求有两条：平均的绝对净敞口不超过 10%；策略对“20 个标的等权组合”的 Beta 的绝对值不超过 0.20。评测会检查这两条。不满足要求的运行会得到标记。
+
 data:
   source: binance_um
   bar_minutes: 15
