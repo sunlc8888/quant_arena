@@ -87,6 +87,23 @@ def test_score_limits() -> None:
     assert score("cta", nothing, valid_sharpe=math.nan)["total"] == 0.0
 
 
+def test_low_activity_gets_no_points_for_drawdown_and_purity() -> None:
+    # A strategy that does nothing: no drawdown, a beta of zero, and no other value.
+    flat = dict.fromkeys(metrics(), math.nan) | {"max_drawdown": 0.0, "beta": 0.0}
+
+    # Without the rule, such a run gets 12 points (CTA) or 12 + 10 points (market-neutral).
+    assert score("cta", flat, valid_sharpe=math.nan)["total"] == 12.0
+    assert score("neutral", flat, valid_sharpe=math.nan)["total"] == 22.0
+    # With the rule, it gets 0 points.
+    assert score("cta", flat, valid_sharpe=math.nan, low_activity=True)["total"] == 0.0
+    assert score("neutral", flat, valid_sharpe=math.nan, low_activity=True)["total"] == 0.0
+
+    # The other items of an active run with few trades stay as they are.
+    result = score("cta", metrics(), valid_sharpe=2.5, low_activity=True)
+    assert result["items"]["max_drawdown"] == 0.0 and result["items"]["purity"] == 0.0
+    assert result["total"] == 48.5 - 6.0 - 5.0
+
+
 def test_metric_labels() -> None:
     assert labels.metric_labels("cta", metrics(), busted=False) == []
     assert labels.metric_labels("cta", metrics(trades=19), busted=False) == [labels.LOW_ACTIVITY]

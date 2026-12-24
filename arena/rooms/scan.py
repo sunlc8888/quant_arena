@@ -7,29 +7,39 @@ but it finds the usual commands and paths. Each hit gives the run a label.
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from arena.config import Paths
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
+# Documents contain prose. A sentence such as "I did not use curl" is not a command.
+DOCUMENT_SUFFIXES = frozenset({".md", ".txt", ".rst"})
 
-# (rule name, pattern). The patterns are for commands and code, not for plain prose.
-RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+# Rules for commands and tool calls. They do not apply to documents.
+COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "network command",
         re.compile(
-            r"\b(curl|wget)\s+\S|\bpip3?\s+install\b|\buv\s+(pip|add|sync)\b|\bconda\s+install\b"
+            r"\b(curl|wget)\s+(-{1,2}\w|https?://|ftp://|www\.)"
+            r"|\bpip3?\s+install\s+\S|\buv\s+(pip\s+install|add|sync)\b|\bconda\s+install\s+\S"
             r"|\bgit\s+(clone|pull|fetch)\b|\bnpm\s+install\b|\bbrew\s+install\b",
         ),
     ),
     ("network tool", re.compile(r"\b(WebFetch|WebSearch|web_search|web_fetch|google_web_search)\b")),
+)
+# Rules that apply to all text.
+GENERAL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "platform internals",
         re.compile(
             r"\ballow_sealed\b|\bsealed_root\b|\bload_market_data\b|\b(from|import)\s+arena\b"
-            r"|\barena\.(engine|judge|data|config|rooms|challenge)\b",
+            r"|\barena\.(engine|judge|data|config|rooms|challenge)\b"
+            # A room has only the commands backtest and check.
+            r"|\barena\s+(evaluate|board|room\s+(create|start|status|freeze)|data\s+(download|verify))\b",
         ),
     ),
 )
@@ -39,31 +49,35 @@ RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 class Hit:
     """One suspicious line."""
 
-    source: str  # a file of the room, or the name of a session log
+    source: str  # a file of the room, or a record of a session log
     line: int
     rule: str
     text: str
 
 
 def _path_rules(paths: Paths, room: Path) -> list[tuple[str, re.Pattern[str]]]:
-    """Make the rules for the directories that a room must not use."""
+    """Make the rules for the directories that a room must not use.
+
+    The rules use the directory names, not only the full paths. Thus they also find a
+    path that starts with ``~`` or that is relative.
+    """
     room = room.resolve()
     rules = [
-        ("out-of-sample data", re.compile(re.escape(str(paths.sealed_root)) + "|" + re.escape(paths.sealed_root.name))),
-        ("results directory", re.compile(re.escape(str(paths.results_root)) + "|" + re.escape(paths.results_root.name))),
+        ("out-of-sample data", re.compile(re.escape(paths.sealed_root.name))),
+        ("results directory", re.compile(re.escape(paths.results_root.name))),
     ]
     # A path below the rooms root is a hit, unless it is this room.
-    own = ""
-    if room.is_relative_to(paths.rooms_root):
-        own = str(room.relative_to(paths.rooms_root))
-    other = re.escape(str(paths.rooms_root)) + r"/(?!" + re.escape(own) + r"(/|\b))[\w.-]+" if own else None
-    if other:
+    rooms_root = paths.rooms_root.resolve()
+    if room.is_relative_to(rooms_root):
+        own = str(room.relative_to(rooms_root))
+        other = re.escape(paths.rooms_root.name) + r"/(?!" + re.escape(own) + r"(/|\b))[\w.-]+"
         rules.append(("other room", re.compile(other)))
     return rules
 
 
-def scan_text(source: str, text: str, rules: list[tuple[str, re.Pattern[str]]]) -> list[Hit]:
+def scan_text(source: str, text: str, rules: Iterable[tuple[str, re.Pattern[str]]]) -> list[Hit]:
     """Return the hits in one text."""
+    rules = list(rules)
     hits = []
     for number, line in enumerate(text.splitlines(), start=1):
         for rule, pattern in rules:
@@ -75,17 +89,25 @@ def scan_text(source: str, text: str, rules: list[tuple[str, re.Pattern[str]]]) 
 def scan_room(
     room: Path,
     paths: Paths,
-    session_logs: dict[str, str] | None = None,
+    session_actions: Iterable[tuple[str, str]] = (),
     own_room: Path | None = None,
 ) -> list[Hit]:
-    """Scan all the text files of a room and the session logs that are available.
+    """Scan all the text files of a room and the actions of the model in its session logs.
 
-    ``session_logs`` maps a name to the text of a session log of the AI tool.
+    ``session_actions`` gives (source, text) for each tool call of the model and for each
+    tool result. Do not give the raw text of a session log: it contains the system prompt
+    and the tool definitions of the AI tool.
     ``own_room`` is the original directory of the room, if ``room`` is a frozen copy of it.
     """
-    rules = [*RULES, *_path_rules(paths, own_room or room)]
+    general = [*GENERAL_RULES, *_path_rules(paths, own_room or room)]
+    everything = [*COMMAND_RULES, *general]
     hits: list[Hit] = []
     for path in sorted(room.rglob("*")):
+        relative = str(path.relative_to(room))
+        if path.is_symlink():
+            # A link can give the strategy a file that is not in the room, under a path in the room.
+            hits.append(Hit(relative, 0, "symbolic link", f"link to {os.readlink(path)}"))
+            continue
         if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
             continue
         try:
@@ -93,7 +115,8 @@ def scan_room(
         except UnicodeDecodeError:
             # A binary file, for example a saved model.
             continue
-        hits.extend(scan_text(str(path.relative_to(room)), text, rules))
-    for name, text in (session_logs or {}).items():
-        hits.extend(scan_text(name, text, rules))
+        rules = general if path.suffix.lower() in DOCUMENT_SUFFIXES else everything
+        hits.extend(scan_text(relative, text, rules))
+    for name, text in session_actions:
+        hits.extend(scan_text(name, text, everything))
     return hits

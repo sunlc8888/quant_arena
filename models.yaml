@@ -1,0 +1,21 @@
+# Price table for the equivalent cost of a run.
+#
+# The values are USD for one million tokens, from the public price list of each vendor.
+# A subscription has no bill for each call. Thus the cost on the leaderboard is an
+# equivalent cost: tokens multiplied by these prices.
+#
+# The key is the model id as the session log of the AI tool gives it. A key can be the
+# start of a model id: "claude-fable-5" also applies to "claude-fable-5-2".
+# A model that is not in this table gets the cost "unavailable".
+#
+# Fill in the prices of the models that you use. Example:
+#
+#   prices:
+#     some-model-id: {input: 3.0, cache_read: 0.3, cache_write: 3.75, output: 15.0}
+#
+# input: input tokens that did not come from the cache.
+# cache_read: input tokens that came from the cache.
+# cache_write: input tokens that the vendor wrote into the cache.
+# output: output tokens. For Codex, they include the reasoning tokens.
+
+prices: {}

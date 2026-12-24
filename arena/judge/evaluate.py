@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
+import tempfile
 from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
@@ -38,6 +40,7 @@ from arena.judge.metrics import development_objective
 from arena.judge.scoring import SCORING_VERSION
 from arena.judge.scoring import score
 from arena.rooms.rooms import passing_snapshots
+from arena.rooms.rooms import scan_frozen
 
 BASELINES = {
     "flat": REPO_ROOT / "baselines" / "flat.py",
@@ -112,6 +115,23 @@ def _trial_sharpes(room: Path) -> list[float]:
     return values
 
 
+def _skip_links(directory: str, names: list[str]) -> list[str]:
+    return [name for name in names if (Path(directory) / name).is_symlink()]
+
+
+def _run_in_copy(room: Path, challenge: Challenge, paths: Paths, period: str, source: bytes, **options: object) -> BacktestOutput:
+    """Run one backtest in a new copy of the frozen room, then remove the copy.
+
+    The strategy can write files into its work directory. With a new copy for each run,
+    the frozen snapshot does not change, and one run cannot leave files for the subsequent
+    run. The copy has no symbolic links, thus a link cannot give data from out of the room.
+    """
+    with tempfile.TemporaryDirectory(prefix="arena_evaluate_") as temporary:
+        copy = Path(temporary) / "room"
+        shutil.copytree(room, copy, symlinks=True, ignore=_skip_links)
+        return run_backtest(challenge, paths, copy / "strategy.py", period, strategy_source=source, **options)
+
+
 def _same(first: BacktestOutput, second: BacktestOutput) -> bool:
     return np.array_equal(first.equity["equity"].to_numpy(), second.equity["equity"].to_numpy()) and np.array_equal(
         first.fills["quantity"].to_numpy(),
@@ -132,10 +152,20 @@ def evaluate_run(
     if run.get("evaluated") and not force:
         return run
     room = result / "room"
-    strategy_path = room / "strategy.py"
     # The labels from the freeze step stay. The labels of the evaluation are new each time.
     run.setdefault("freeze_labels", list(run.get("labels", [])))
     found = set(run["freeze_labels"])
+    if not run.get("baseline"):
+        # Scan again with the current rules. The scan reads only the frozen files.
+        original_room = paths.rooms_root / challenge.id / run["name"]
+        changed = bool(run.get("room_record_changed")) or any(
+            hit.get("rule") == "room record changed" for hit in run.get("scan_hits", [])
+        )
+        hits, telemetry, logs = scan_frozen(paths, result, original_room, changed)
+        run.update(scan_hits=[hit.__dict__ for hit in hits], telemetry=telemetry, session_logs=logs)
+        found.discard(labels.OUT_OF_LIMITS)
+        if hits:
+            found.add(labels.OUT_OF_LIMITS)
 
     outputs: dict[str, BacktestOutput] = {}
     errors = []
@@ -145,19 +175,17 @@ def evaluate_run(
     for index, (name, source) in enumerate(candidates):
         try:
             runs = {
-                "valid": run_backtest(challenge, paths, strategy_path, "valid", strategy_source=source),
-                "valid_again": run_backtest(challenge, paths, strategy_path, "valid", strategy_source=source),
-                "valid_double_cost": run_backtest(
-                    challenge, paths, strategy_path, "valid", strategy_source=source, cost_multiplier=2,
-                ),
-                "train": run_backtest(challenge, paths, strategy_path, "train", strategy_source=source),
-                "test": run_backtest(
+                "valid": _run_in_copy(room, challenge, paths, "valid", source),
+                "valid_again": _run_in_copy(room, challenge, paths, "valid", source),
+                "valid_double_cost": _run_in_copy(room, challenge, paths, "valid", source, cost_multiplier=2),
+                "train": _run_in_copy(room, challenge, paths, "train", source),
+                "test": _run_in_copy(
+                    room,
                     challenge,
                     paths,
-                    strategy_path,
                     "test",
+                    source,
                     allow_sealed=True,
-                    strategy_source=source,
                     tearsheet_path=result / "tearsheet.html",
                 ),
             }
@@ -197,12 +225,18 @@ def evaluate_run(
         segments = {name: compute_metrics(outputs[name], benchmarks[name]) for name in ("train", "valid", "test")}
         double_cost = compute_metrics(outputs["valid_double_cost"], benchmarks["valid"])
         test = segments["test"]
-        found.update(labels.metric_labels(challenge.kind, test, bool(outputs["test"].stats["busted"])))
+        from_metrics = labels.metric_labels(challenge.kind, test, bool(outputs["test"].stats["busted"]))
+        found.update(from_metrics)
 
         record.update(
             segments=segments,
             objective=development_objective(segments["train"]["sharpe"], segments["valid"]["sharpe"]),
-            score=score(challenge.kind, test, segments["valid"]["sharpe"]),
+            score=score(
+                challenge.kind,
+                test,
+                segments["valid"]["sharpe"],
+                low_activity=labels.LOW_ACTIVITY in from_metrics,
+            ),
             audit=audit(
                 outputs["test"],
                 test,
@@ -264,5 +298,10 @@ def evaluate_challenge(
             records.append(before)
             continue
         log(f"  {result.name}: evaluate")
-        records.append(evaluate_run(challenge, paths, result, force=force, log=log))
+        try:
+            records.append(evaluate_run(challenge, paths, result, force=force, log=log))
+        except Exception as error:  # noqa: BLE001  One bad run must not stop the other runs.
+            message = f"{type(error).__name__}: {error}"
+            log(f"    ERROR: the evaluation of {result.name} failed: {message}")
+            records.append({**before, "evaluation_error": message})
     return records

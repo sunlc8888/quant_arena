@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-SCORING_VERSION = 1
+SCORING_VERSION = 2
 
 # (points, lower limit, upper limit). A value at the lower limit or below gets 0 points.
 SHARPE = (25.0, -0.5, 3.0)
@@ -50,10 +50,14 @@ def sharpe_retention(test_sharpe: float, valid_sharpe: float) -> float:
     return test_sharpe / max(valid, 1.0)
 
 
-def score(kind: str, test: dict[str, float], valid_sharpe: float) -> dict[str, object]:
+def score(kind: str, test: dict[str, float], valid_sharpe: float, low_activity: bool = False) -> dict[str, object]:
     """Return the points of each item, the points of each dimension, and the total.
 
     ``test`` is the metrics of the out-of-sample segment.
+
+    A run with low activity gets no points for the maximum drawdown and for the purity.
+    Without this rule, a strategy that does nothing gets the full points of these two
+    items, because it has no drawdown and a beta of zero.
     """
     retention = sharpe_retention(test["sharpe"], valid_sharpe)
     if kind == "neutral":
@@ -70,6 +74,9 @@ def score(kind: str, test: dict[str, float], valid_sharpe: float) -> dict[str, o
         "profit_per_turnover": _points(test["profit_per_turnover_bps"], PROFIT_PER_TURNOVER),
         "purity": purity,
     }
+    if low_activity:
+        items["max_drawdown"] = 0.0
+        items["purity"] = 0.0
     dimensions = {
         "risk_adjusted_return": items["sharpe"] + items["calmar"],
         "drawdown_control": items["max_drawdown"] + items["sortino"],
@@ -82,4 +89,5 @@ def score(kind: str, test: dict[str, float], valid_sharpe: float) -> dict[str, o
         "dimensions": {name: round(value, 4) for name, value in dimensions.items()},
         "items": {name: round(value, 4) for name, value in items.items()},
         "sharpe_retention_ratio": round(retention, 6),
+        "low_activity": low_activity,
     }

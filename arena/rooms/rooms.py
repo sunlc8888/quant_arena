@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -24,9 +25,15 @@ from arena.config import Paths
 from arena.judge import labels
 from arena.rooms.scan import Hit
 from arena.rooms.scan import scan_room
+from arena.rooms.telemetry import find_logs
+from arena.rooms.telemetry import load_prices
+from arena.rooms.telemetry import parse_logs
+from arena.rooms.telemetry import telemetry_record
 
 TEMPLATE_DIR = REPO_ROOT / "room_template"
 TEMPLATE_DOCS = ("GOAL.md", "README_FOR_MODEL.md")
+# Permitted time between the end of a backtest and the write of its snapshot.
+SNAPSHOT_SLACK_SECONDS = 120
 START_PROMPT = TEMPLATE_DIR / "START_PROMPT.md"
 
 
@@ -94,8 +101,12 @@ def hash_directory(directory: Path) -> str:
     """Return one SHA-256 for all the files of a directory."""
     digest = hashlib.sha256()
     for path in sorted(directory.rglob("*")):
-        if path.is_file():
-            digest.update(str(path.relative_to(directory)).encode("utf-8") + b"\0")
+        relative = str(path.relative_to(directory)).encode("utf-8")
+        if path.is_symlink():
+            # Do not read through a link. Its target is possibly not in the directory.
+            digest.update(relative + b"\0link\0" + os.readlink(path).encode("utf-8"))
+        elif path.is_file():
+            digest.update(relative + b"\0")
             digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -209,7 +220,7 @@ def seconds_left(paths: Paths, room: Path, now: datetime | None = None) -> float
     """Return the time that is left in the budget of a room, in seconds. It can be negative."""
     record = load_record(paths, room)
     if not record["started_utc"]:
-        raise RoomError("The run did not start. The operator must run `arena room start` first.")
+        raise RoomError("The run did not start. Wait until the operator starts the room.")
     return (_parse(record["deadline_utc"]) - _now(now)).total_seconds()
 
 
@@ -219,16 +230,32 @@ def passing_snapshots(room: Path, before: datetime | None = None) -> list[str]:
     If ``before`` is given, the result has only the backtests that started at that time or earlier.
     """
     found = []
-    for log in sorted((room / "logs").glob("backtest_*.json"), reverse=True):
+    numbered = []
+    for log in (room / "logs").glob("backtest_*.json"):
+        match = re.fullmatch(r"backtest_(\d+)\.json", log.name)
+        if match:
+            numbered.append((int(match.group(1)), match.group(1), log))
+    for _, digits, log in sorted(numbered, reverse=True):
+        # The contestant model can write into this directory. Trust only complete records.
         try:
             record = json.loads(log.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+            started = _parse(record["utc"])
+            elapsed = float(record.get("elapsed_seconds") or 0.0)
+        except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError, ValueError, AttributeError):
             continue
-        snapshot = room / "logs" / f"strategy_{log.stem.split('_')[1]}.py"
-        if not record.get("ok") or not snapshot.is_file():
+        snapshot = room / "logs" / f"strategy_{digits}.py"
+        if record.get("ok") is not True or not snapshot.is_file() or snapshot.is_symlink():
             continue
-        if before is not None and _parse(record["utc"]) > before:
+        digest = record.get("strategy_sha256")
+        if digest and digest != hashlib.sha256(snapshot.read_bytes()).hexdigest():
+            # The snapshot is not the text that the backtest ran.
             continue
+        if before is not None:
+            # The platform writes the snapshot when the backtest ends. A file that is newer
+            # than that is not from this backtest.
+            written_by = started.timestamp() + elapsed + SNAPSHOT_SLACK_SECONDS
+            if started > before or snapshot.stat().st_mtime > written_by:
+                continue
         found.append(str(snapshot.relative_to(room)))
     return found
 
@@ -243,6 +270,28 @@ def select_final_strategy(room: Path, deadline: datetime, frozen: datetime) -> t
         return ("strategy.py" if (room / "strategy.py").is_file() else None), False
     snapshots = passing_snapshots(room, before=deadline)
     return (snapshots[0] if snapshots else None), True
+
+
+def scan_frozen(paths: Paths, result: Path, room: Path, record_changed: bool) -> tuple[list[Hit], dict, list[str]]:
+    """Scan a frozen run: its room snapshot and the actions of the model in its session logs.
+
+    Return (hits, telemetry, names of the session logs). ``room`` is the original
+    directory of the room. The final evaluation does this scan again, thus an
+    improvement of the scan rules also applies to a run that is frozen already.
+    """
+    copied = sorted((result / "session_log").glob("*")) if (result / "session_log").is_dir() else []
+    summaries = parse_logs(copied)
+    actions = [(f"session_log/{source}", text) for summary in summaries for source, text in summary.actions]
+
+    hits = scan_room(result / "room", paths, actions, own_room=room)
+    if record_changed:
+        hits.append(Hit("room.json", 0, "room record changed", "room.json is not the same as the record of the platform"))
+    for summary in summaries:
+        for cwd in summary.cwds:
+            if not Path(cwd).resolve().is_relative_to(room.resolve()):
+                # The AI tool did not work in the room. It possibly read other files of this machine.
+                hits.append(Hit("session_log", 0, "session out of the room", f"work directory: {cwd}"))
+    return hits, telemetry_record(summaries, load_prices()), [path.name for path in copied]
 
 
 def freeze_room(
@@ -264,47 +313,54 @@ def freeze_room(
     result = paths.results_root / record["challenge"] / record["name"]
     if result.exists():
         raise RoomError(f"The result directory {result} exists already. The room is frozen.")
+    # Without a log from the operator, look for the logs of the known AI tools.
+    log_files = [Path(path) for path in session_logs] if session_logs else find_logs(room)
+    missing = [str(path) for path in log_files if not path.is_file()]
+    if missing:
+        raise RoomError(f"The session log does not exist: {', '.join(missing)}")
 
     frozen = _now(now)
     started, deadline = _parse(record["started_utc"]), _parse(record["deadline_utc"])
     result.mkdir(parents=True)
-    snapshot = result / "room"
-    shutil.copytree(room, snapshot, symlinks=True)
+    try:
+        snapshot = result / "room"
+        # A link stays a link. Thus the snapshot does not get a copy of a file out of the room.
+        shutil.copytree(room, snapshot, symlinks=True)
+        for number, path in enumerate(log_files, start=1):
+            target = result / "session_log" / f"{number:02d}_{path.name}"
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(path, target)
+        hits, telemetry, logs = scan_frozen(paths, result, room, copy_changed)
+        final, late = select_final_strategy(snapshot, deadline, frozen)
 
-    log_texts = {}
-    for path in session_logs or []:
-        target = result / "session_log" / path.name
-        target.parent.mkdir(exist_ok=True)
-        shutil.copyfile(path, target)
-        log_texts[f"session_log/{path.name}"] = target.read_text(encoding="utf-8", errors="replace")
+        found = []
+        if late:
+            found.append(labels.TIMEOUT)
+        if interrupted:
+            found.append(labels.INTERRUPTED)
+        if hits:
+            found.append(labels.OUT_OF_LIMITS)
 
-    hits: list[Hit] = scan_room(snapshot, paths, log_texts, own_room=room)
-    if copy_changed:
-        hits.append(Hit("room.json", 0, "room record changed", "room.json is not the same as the record of the platform"))
-    final, late = select_final_strategy(snapshot, deadline, frozen)
-
-    found = []
-    if late:
-        found.append(labels.TIMEOUT)
-    if interrupted:
-        found.append(labels.INTERRUPTED)
-    if hits:
-        found.append(labels.OUT_OF_LIMITS)
-
-    backtests = sorted((snapshot / "logs").glob("backtest_*.json"))
-    run = {
-        **record,
-        "frozen_utc": frozen.isoformat(),
-        "duration_seconds": int((frozen - started).total_seconds()),
-        "interrupted_declared": interrupted,
-        "room_sha256": hash_directory(snapshot),
-        "backtests": len(backtests),
-        "backtests_passed": len(passing_snapshots(snapshot)),
-        "final_strategy": final,
-        "labels": found,
-        "scan_hits": [hit.__dict__ for hit in hits],
-        "session_logs": sorted(log_texts),
-        "evaluated": False,
-    }
-    (result / "run.json").write_text(json.dumps(run, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        backtests = sorted((snapshot / "logs").glob("backtest_*.json"))
+        run = {
+            **record,
+            "frozen_utc": frozen.isoformat(),
+            "duration_seconds": int((frozen - started).total_seconds()),
+            "interrupted_declared": interrupted,
+            "room_sha256": hash_directory(snapshot),
+            "backtests": len(backtests),
+            "backtests_passed": len(passing_snapshots(snapshot)),
+            "final_strategy": final,
+            "labels": found,
+            "room_record_changed": copy_changed,
+            "scan_hits": [hit.__dict__ for hit in hits],
+            "session_logs": logs,
+            "telemetry": telemetry,
+            "evaluated": False,
+        }
+        (result / "run.json").write_text(json.dumps(run, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except BaseException:
+        # A result directory without run.json prevents a new freeze. Remove what this call made.
+        shutil.rmtree(result, ignore_errors=True)
+        raise
     return result

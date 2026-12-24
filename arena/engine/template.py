@@ -245,15 +245,25 @@ def purge_strategy_modules(directory: Path) -> None:
     and the helper module of one room can replace that of a different room.
     """
     directory = Path(directory).resolve()
+    # The environment can be in the strategy directory, for example a strategy file in the
+    # repository root. The modules of the environment and of the platform must stay.
+    libraries = [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
+
+    def is_strategy_file(path: str | None) -> bool:
+        if not _is_inside(path, directory):
+            return False
+        resolved = Path(path).resolve()
+        return "site-packages" not in resolved.parts and not any(resolved.is_relative_to(root) for root in libraries)
+
     for name, module in list(sys.modules.items()):
-        if name == "arena" or name.startswith("arena."):
+        if name == "__main__" or name == "arena" or name.startswith("arena."):
             continue
         spec = getattr(module, "__spec__", None)
         locations = list(getattr(spec, "submodule_search_locations", None) or [])
         if (
             name.startswith(STRATEGY_MODULE_PREFIX)
-            or _is_inside(getattr(module, "__file__", None), directory)
-            or any(_is_inside(location, directory) for location in locations)
+            or is_strategy_file(getattr(module, "__file__", None))
+            or any(is_strategy_file(location) for location in locations)
         ):
             del sys.modules[name]
 

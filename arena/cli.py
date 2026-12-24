@@ -214,10 +214,26 @@ def _evaluate(args: argparse.Namespace) -> int:
     except FileNotFoundError as error:
         _log(f"ERROR: {error}")
         return 1
+    failed = [record for record in records if record.get("evaluation_error")]
     _log(f"\n{'run':<44} {'score':>7}  labels")
     for record in sorted(records, key=lambda item: -(item.get("total_score") or 0.0)):
-        _log(f"{record['name']:<44} {record.get('total_score') or 0.0:7.2f}  {', '.join(record['labels'])}")
-    return 0
+        if record not in failed:
+            _log(f"{record['name']:<44} {record.get('total_score') or 0.0:7.2f}  {', '.join(record['labels'])}")
+    for record in failed:
+        _log(f"ERROR: {record['name']} has no result: {record['evaluation_error']}")
+    return 1 if failed else 0
+
+
+def _board(args: argparse.Namespace) -> int:
+    import subprocess
+
+    page = Path(__file__).with_name("board.py")
+    command = [sys.executable, "-m", "streamlit", "run", str(page), "--browser.gatherUsageStats", "false"]
+    if args.port:
+        command += ["--server.port", str(args.port)]
+    if args.headless:
+        command += ["--server.headless", "true"]
+    return subprocess.call(command)
 
 
 def _number(value: float, pattern: str) -> str:
@@ -281,6 +297,15 @@ def _backtest(args: argparse.Namespace) -> int:
 
     strategy = Path(args.strategy).resolve()
     room = strategy.parent
+    no_log = args.no_log
+    if os.environ.get("ARENA_ROOM"):
+        # In a room, the time limit and the records always belong to the room. A strategy
+        # file in a different directory cannot get a backtest without them.
+        room = Path(os.environ["ARENA_ROOM"]).resolve()
+        no_log = False
+        if not strategy.is_relative_to(room):
+            _log("ERROR: the strategy file must be in the room.")
+            return 2
     challenge = load_challenge(_resolve_challenge(args.challenge, room))
     paths = load_paths()
     periods = ["train", "valid"] if args.period == "dev" else [args.period]
@@ -311,7 +336,7 @@ def _backtest(args: argparse.Namespace) -> int:
     except StrategyError as error:
         _log(f"The backtest failed.\n{error}")
         record.update(ok=False, error=str(error), elapsed_seconds=round(time.perf_counter() - started, 2))
-        if not args.no_log:
+        if not no_log:
             _log(f"Log: {_write_backtest_log(room, source, record).relative_to(room)}")
         return 2
 
@@ -350,7 +375,7 @@ def _backtest(args: argparse.Namespace) -> int:
         elapsed_seconds=elapsed,
     )
     _log(f"\nElapsed: {elapsed} s")
-    if not args.no_log:
+    if not no_log:
         _log(f"Log: {_write_backtest_log(room, source, record).relative_to(room)}")
     return 0
 
@@ -360,7 +385,7 @@ def _check(args: argparse.Namespace) -> int:
     from arena.config import load_paths
     from arena.judge.check import run_checks
 
-    room = Path(args.room).resolve()
+    room = Path(os.environ.get("ARENA_ROOM") or args.room).resolve()
     challenge = load_challenge(_resolve_challenge(args.challenge, room))
     can_run, _ = _time_gate(room)
     if not can_run:
@@ -421,6 +446,11 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--force", action="store_true", help="Evaluate again a run that has results.")
     evaluate.add_argument("--no-baselines", action="store_true", help="Do not evaluate the baseline strategies.")
     evaluate.set_defaults(handler=_evaluate)
+
+    board = commands.add_parser("board", help="Start the read-only leaderboard page.")
+    board.add_argument("--port", type=int, help="The port of the page. Default: 8501.")
+    board.add_argument("--headless", action="store_true", help="Do not open a browser window.")
+    board.set_defaults(handler=_board)
 
     data = commands.add_parser("data", help="Download and verify the market data.")
     data_commands = data.add_subparsers(dest="data_command", required=True)

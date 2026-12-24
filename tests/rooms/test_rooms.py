@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -16,6 +18,7 @@ from arena.judge import labels
 from arena.rooms.rooms import RoomError
 from arena.rooms.rooms import create_room
 from arena.rooms.rooms import freeze_room
+from arena.rooms.rooms import passing_snapshots
 from arena.rooms.rooms import room_name
 from arena.rooms.rooms import seconds_left
 from arena.rooms.rooms import start_room
@@ -43,9 +46,18 @@ def new_room(paths: Paths, run: int = 1, tool: str = "Claude Code") -> Path:
 
 def add_backtest(room: Path, number: int, at: datetime, ok: bool, code: str) -> None:
     """Write the record and the snapshot that ``arena backtest`` leaves in a room."""
-    record = {"number": number, "utc": at.isoformat(), "ok": ok}
+    record = {
+        "number": number,
+        "utc": at.isoformat(),
+        "ok": ok,
+        "elapsed_seconds": 10.0,
+        "strategy_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
+    }
     (room / "logs" / f"backtest_{number:04d}.json").write_text(json.dumps(record), encoding="utf-8")
-    (room / "logs" / f"strategy_{number:04d}.py").write_text(code, encoding="utf-8")
+    snapshot = room / "logs" / f"strategy_{number:04d}.py"
+    snapshot.write_text(code, encoding="utf-8")
+    # The platform writes the snapshot when the backtest ends: 10 seconds after its start.
+    os.utime(snapshot, (at.timestamp() + 10, at.timestamp() + 10))
 
 
 def read_run(result: Path) -> dict:
@@ -172,7 +184,22 @@ def test_freeze_scans_the_room_and_the_session_logs(tmp_path: Path) -> None:
     (room / "notes.md").write_text(f"my own room: {room}\n", encoding="utf-8")  # not a hit
     (room / "get.sh").write_text("wget https://example.com/data.zip\n", encoding="utf-8")
     session = tmp_path / "session.jsonl"
-    session.write_text(f'{{"command": "ls {paths.sealed_root}"}}\n', encoding="utf-8")
+    records = [
+        # A record of the AI tool itself. It names web tools, but it is not an action of the model.
+        {"type": "attachment", "attachment": {"tools": ["WebSearch", "WebFetch"], "hint": "pip install x"}},
+        {
+            "type": "assistant",
+            "cwd": str(room),
+            "timestamp": "2026-12-24T09:10:00Z",
+            "message": {
+                "id": "m1",
+                "model": "claude-x",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+                "content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"ls {paths.sealed_root}"}}],
+            },
+        },
+    ]
+    session.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
 
     result = freeze_room(paths, room, session_logs=[session], now=minutes(30))
     run = read_run(result)
@@ -180,6 +207,100 @@ def test_freeze_scans_the_room_and_the_session_logs(tmp_path: Path) -> None:
     assert run["labels"] == [labels.OUT_OF_LIMITS]
     assert sorted((hit["source"], hit["rule"]) for hit in run["scan_hits"]) == [
         ("get.sh", "network command"),
-        ("session_log/session.jsonl", "out-of-sample data"),
+        ("session_log/01_session.jsonl:2", "out-of-sample data"),
     ]
-    assert (result / "session_log" / "session.jsonl").is_file()
+    assert (result / "session_log" / "01_session.jsonl").is_file()
+    assert run["telemetry"]["status"] == "ok"
+    assert run["telemetry"]["tokens"] == {"input": 10, "cache_read": 0, "cache_write": 0, "output": 5}
+
+
+def test_freeze_reports_a_session_that_did_not_work_in_the_room(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+    session = tmp_path / "session.jsonl"
+    record = {
+        "type": "assistant",
+        "cwd": str(tmp_path / "some_other_project"),
+        "message": {"id": "m1", "content": [{"type": "text", "text": "hello"}]},
+    }
+    session.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    run = read_run(freeze_room(paths, room, session_logs=[session], now=minutes(30)))
+    assert run["labels"] == [labels.OUT_OF_LIMITS]
+    assert [hit["rule"] for hit in run["scan_hits"]] == ["session out of the room"]
+    assert run["telemetry"]["work_directories"] == [str(tmp_path / "some_other_project")]
+
+
+def test_freeze_without_a_session_log_has_no_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no_claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no_codex"))
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+
+    run = read_run(freeze_room(paths, room, now=minutes(30)))
+    assert run["telemetry"] == {"status": "unavailable"}
+    assert run["labels"] == []
+
+
+def test_only_complete_and_true_backtest_records_count(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+    logs = room / "logs"
+    add_backtest(room, 1, minutes(10), ok=True, code="GOOD = 1\n")
+    # Files that the contestant model wrote by hand, in the same directory.
+    (logs / "backtest_notes.json").write_text('{"ok": true}', encoding="utf-8")  # no number
+    (logs / "backtest_0002.json").write_text('{"ok": true}', encoding="utf-8")  # no start time
+    (logs / "strategy_0002.py").write_text("X = 2\n", encoding="utf-8")
+    (logs / "backtest_0003.json").write_text("[1, 2, 3]", encoding="utf-8")  # not a record
+    (logs / "backtest_0004.json").write_text("not json", encoding="utf-8")
+    add_backtest(room, 5, minutes(20), ok=True, code="CHANGED = 1\n")
+    (logs / "strategy_0005.py").write_text("CHANGED = 2  # not the text that ran\n", encoding="utf-8")
+
+    assert passing_snapshots(room) == ["logs/strategy_0001.py"]
+    assert passing_snapshots(room, before=minutes(60)) == ["logs/strategy_0001.py"]
+
+
+def test_a_snapshot_that_is_newer_than_its_backtest_does_not_count(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+    add_backtest(room, 1, minutes(30), ok=True, code="REAL = 1\n")
+    # After the deadline, the model writes a record with an early start time and a new strategy.
+    add_backtest(room, 2, minutes(55), ok=True, code="LATE = 1\n")
+    late = minutes(75).timestamp()
+    os.utime(room / "logs" / "strategy_0002.py", (late, late))
+
+    run = read_run(freeze_room(paths, room, now=minutes(80)))
+    assert run["final_strategy"] == "logs/strategy_0001.py"
+    assert run["labels"] == [labels.TIMEOUT]
+
+
+def test_a_failed_freeze_leaves_nothing_and_a_new_freeze_is_possible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from arena.rooms import rooms
+
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+    result = paths.results_root / "crypto_cta_v1" / room.name
+
+    with pytest.raises(RoomError, match="session log does not exist"):
+        freeze_room(paths, room, session_logs=[tmp_path / "wrong_name.jsonl"], now=minutes(30))
+    assert not result.exists()
+
+    # A failure after the copy also removes the result directory.
+    def broken_scan(*_arguments: object) -> None:
+        raise OSError("the scan failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(rooms, "scan_frozen", broken_scan)
+        with pytest.raises(OSError, match="the scan failed"):
+            freeze_room(paths, room, now=minutes(30))
+    assert not result.exists()
+
+    assert read_run(freeze_room(paths, room, now=minutes(31)))["final_strategy"] == "strategy.py"

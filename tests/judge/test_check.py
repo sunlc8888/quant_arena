@@ -134,17 +134,40 @@ def test_code_that_reads_the_internals_of_an_object_is_found(tmp_path: Path) -> 
         "        d = eval('market')\n"  # line 6
         "        e = __import__('requests')\n"  # line 7
         "        f = self.__class__.__name__\n"  # permitted
+        "        self.__dict__.update({'window': 5})\n"  # permitted
+        "        g = getattr(market, 'equity')\n"  # permitted: a public attribute
+        "        h = getattr(market, '_data', None)\n"  # line 11
+        "        i = getattr(market.history, '__closure__')\n"  # line 12
+        "        j = __builtins__['open']\n"  # line 13
         "        return {}\n"
     )
     problems = scan_data_access(room_with(tmp_path, code), PATHS)
     lines = sorted({int(problem.split("line ")[1].split(":")[0]) for problem in problems})
 
-    assert lines == [3, 4, 5, 6, 7]
+    assert lines == [3, 4, 5, 6, 7, 11, 12, 13]
 
 
 def test_modules_that_read_the_process_are_not_permitted(tmp_path: Path) -> None:
-    problems = scan_libraries(room_with(tmp_path, "import importlib\nimport gc\nimport inspect\nimport ctypes\n"))
-    assert len(problems) == 4
+    code = "import importlib\nimport gc\nimport inspect\nimport ctypes\nimport runpy\n"
+    assert len(scan_libraries(room_with(tmp_path, code))) == 5
+
+
+def test_relative_imports_of_a_package_are_scanned(tmp_path: Path) -> None:
+    package = tmp_path / "tools"
+    (package / "deep").mkdir(parents=True)
+    (package / "__init__.py").write_text("from .loader import DATA\nfrom . import helper\n", encoding="utf-8")
+    (package / "loader.py").write_text("from .deep.reader import read\nDATA = read()\n", encoding="utf-8")
+    (package / "helper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (package / "deep" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "deep" / "reader.py").write_text(
+        "from ..helper import VALUE\n\n\ndef read():\n    return open('/home/user/elsewhere/file.csv')\n",
+        encoding="utf-8",
+    )
+    room = room_with(tmp_path, "import tools\n")
+
+    problems = scan_data_access(room, PATHS)
+    assert len(problems) == 1 and problems[0].startswith("tools/deep/reader.py line 5")
+    assert scan_libraries(room) == []
 
 
 def test_only_the_code_that_runs_in_a_backtest_is_scanned(tmp_path: Path) -> None:

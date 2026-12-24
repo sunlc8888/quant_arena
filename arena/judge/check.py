@@ -28,7 +28,7 @@ ALLOWED_LIBRARIES = frozenset(
 FORBIDDEN_MODULES = frozenset(
     {
         "socket", "ssl", "http", "urllib", "ftplib", "smtplib", "poplib", "imaplib", "xmlrpc",
-        "subprocess", "webbrowser", "importlib", "gc", "inspect", "ctypes",
+        "subprocess", "webbrowser", "importlib", "runpy", "gc", "inspect", "ctypes",
     },
 )  # fmt: skip
 FORBIDDEN_CALLS = frozenset({"os.system", "os.popen", "os.execv", "os.execve", "os.spawnv"})
@@ -37,9 +37,8 @@ DYNAMIC_CALLS = frozenset({"eval", "exec", "compile", "__import__", "globals", "
 # Attributes that give the internals of an object, for example the data in a closure.
 INTERNAL_ATTRIBUTES = frozenset(
     {
-        "__closure__", "__globals__", "__code__", "__dict__", "__subclasses__", "__builtins__", "__mro__",
-        "__bases__", "__self__", "__func__", "__wrapped__", "cell_contents", "f_back", "f_globals", "f_locals",
-        "gi_frame",
+        "__closure__", "__globals__", "__code__", "__subclasses__", "__builtins__", "__wrapped__",
+        "cell_contents", "f_back", "f_globals", "f_locals", "gi_frame",
     },
 )  # fmt: skip
 PARENT_TEXT = re.compile(r"(^|[/\\])\.\.([/\\]|$)")
@@ -80,12 +79,19 @@ def strategy_sources(room: Path, entry_source: bytes | None = None) -> dict[str,
         sources["strategy.py"] = entry.read_text(encoding="utf-8")
     waiting = list(sources)
     while waiting:
-        tree = ast.parse(sources[waiting.pop()])
+        current = waiting.pop()
+        tree = ast.parse(sources[current])
+        # The package of the current file. A relative import starts from it.
+        package = Path(current).parent.parts
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: max(0, len(package) - (node.level - 1))] if node.level else ()
+                module = ".".join([*base, *((node.module or "").split(".") if node.module else [])])
+                names = [f"{module}.{alias.name}" if module else alias.name for alias in node.names]
+                if module:
+                    names.insert(0, module)
             else:
                 continue
             for name in names:
@@ -176,10 +182,18 @@ def _access_problem(node: ast.AST, marks: set[str]) -> str | None:
             return f"{name or node.attr} can make a path that is not in the room"
         if name in ("os.environ", "os.pardir", "sys.modules", "sys._getframe"):
             return f"{name} can give access to data that is not in the room"
+    elif isinstance(node, ast.Name) and node.id == "__builtins__":
+        return "__builtins__ gives functions that this check cannot follow"
     elif isinstance(node, ast.Call):
         name = _dotted(node.func)
         if name in DYNAMIC_CALLS:
             return f"{name}() runs or imports code that this check cannot read"
+        if name == "getattr" and len(node.args) >= 2:
+            target, attribute = node.args[0], node.args[1]
+            text = attribute.value if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str) else None
+            on_market = isinstance(target, ast.Name) and target.id == "market"
+            if text in INTERNAL_ATTRIBUTES or (on_market and (text is None or text.startswith("_"))):
+                return "getattr reads the internals of an object"
         if name == "os.getenv":
             return "os.getenv can make a path that is not in the room"
         if name == "os.path.dirname" and not (len(node.args) == 1 and _is_this_file(node.args[0])):

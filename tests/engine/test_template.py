@@ -239,3 +239,22 @@ def test_helper_modules_do_not_stay_in_memory_between_rooms(tmp_path: Path) -> N
 
     # Each room gets its own helper module.
     assert values == [1, 2]
+
+
+def test_purge_keeps_the_libraries_when_the_environment_is_in_the_strategy_directory() -> None:
+    import sys
+
+    import numpy
+
+    from arena.config import REPO_ROOT
+    from arena.engine.template import purge_strategy_modules
+
+    # The environment (.venv) is in the repository root. A strategy file can be there too.
+    before = set(sys.modules)
+    purge_strategy_modules(REPO_ROOT)
+    assert sys.modules["numpy"] is numpy
+    assert "pandas" in sys.modules and "nautilus_trader" in sys.modules
+    removed = before - set(sys.modules)
+    # Only modules of the test files in the repository can go away.
+    assert not [name for name in removed if not name.startswith(("arena_strategy_", "synthetic", "harness", "test_", "conftest"))]
+    assert "__main__" in sys.modules
