@@ -22,12 +22,33 @@ def daily_returns(output: BacktestOutput) -> np.ndarray:
     return np.where(previous > 0, equity[1:] / safe - 1.0, 0.0)
 
 
-def deflated_sharpe(returns: np.ndarray, trials: int, trial_sharpes: list[float] | None = None) -> float:
+def best_sharpe_without_skill(days: int, trials: int) -> float:
+    """Return the best annual Sharpe ratio that ``trials`` strategies without skill give on ``days`` days.
+
+    The value is the expected maximum of the Sharpe estimates (Bailey and Lopez de Prado,
+    2014). The Sharpe estimate of a strategy without skill has the variance 1 / (days - 1)
+    for one day. The trials count as independent. Real trials are related to each other,
+    thus the true value is lower than this one.
+    """
+    trials = max(1, int(trials))
+    if days < 3:
+        return math.nan
+    if trials == 1:
+        return 0.0
+    quantile = (1.0 - EULER_GAMMA) * norm.ppf(1.0 - 1.0 / trials) + EULER_GAMMA * norm.ppf(1.0 - 1.0 / (trials * math.e))
+    return math.sqrt(365.0 / (days - 1)) * float(quantile)
+
+
+def deflated_sharpe(returns: np.ndarray, trials: int) -> float:
     """Return the Deflated Sharpe Ratio (Bailey and Lopez de Prado, 2014).
 
-    It is the probability that the true Sharpe ratio is above zero, after a correction
-    for the number of trials. ``trial_sharpes`` are the annual Sharpe ratios of the trials.
-    If fewer than 2 are available, the variance of the Sharpe estimate replaces their variance.
+    It is the probability that the true Sharpe ratio is above the best Sharpe ratio that
+    the same number of trials without skill give. The calculation does not use the
+    Sharpe ratios of the backtests on the platform: they are few, and they are not a
+    sample of the trials of a contestant model.
+
+    The value answers one question: can luck in the selection give this Sharpe ratio?
+    It cannot find a strategy that fits the market of one period.
     """
     count = len(returns)
     deviation = float(returns.std(ddof=1)) if count > 1 else 0.0
@@ -39,19 +60,7 @@ def deflated_sharpe(returns: np.ndarray, trials: int, trial_sharpes: list[float]
     estimate_variance = (1.0 - skewness * sharpe + (kurt - 1.0) / 4.0 * sharpe**2) / (count - 1)
     if estimate_variance <= 0:
         return math.nan
-
-    trials = max(1, int(trials))
-    usable = [value / math.sqrt(365) for value in (trial_sharpes or []) if math.isfinite(value)]
-    variance = float(np.var(usable, ddof=1)) if len(usable) >= 2 else estimate_variance
-    if variance <= 1e-12:
-        # All the trials gave the same Sharpe ratio. Their variance cannot measure the selection.
-        variance = estimate_variance
-    if trials == 1:
-        expected_maximum = 0.0
-    else:
-        expected_maximum = math.sqrt(variance) * (
-            (1.0 - EULER_GAMMA) * norm.ppf(1.0 - 1.0 / trials) + EULER_GAMMA * norm.ppf(1.0 - 1.0 / (trials * math.e))
-        )
+    expected_maximum = best_sharpe_without_skill(count, trials) / math.sqrt(365.0)
     return float(norm.cdf((sharpe - expected_maximum) / math.sqrt(estimate_variance)))
 
 
@@ -99,7 +108,6 @@ def audit(
     valid_sharpe: float,
     valid_sharpe_double_cost: float,
     trials: int,
-    trial_sharpes: list[float],
     valid_returns: np.ndarray,
 ) -> dict[str, object]:
     """Return the audit metrics of a run."""
@@ -124,7 +132,8 @@ def audit(
         "turnover": test_metrics["turnover"],
         "monthly": monthly_returns(test, benchmark),
         # The trials selected the strategy on the validation segment. Thus the correction uses it.
-        "deflated_sharpe_valid": deflated_sharpe(valid_returns, trials, trial_sharpes),
+        "deflated_sharpe_valid": deflated_sharpe(valid_returns, trials),
+        "best_sharpe_without_skill": best_sharpe_without_skill(len(valid_returns), trials),
         "trials": trials,
         "valid_sharpe_double_cost": valid_sharpe_double_cost,
         "double_cost_sharpe_retention": retained,

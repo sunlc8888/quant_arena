@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from arena.config import Paths
@@ -73,7 +74,7 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
         rows.append(
             {
                 "name": run["name"],
-                "participant": " / ".join(part for part in (run.get("tool"), run.get("model"), run.get("effort")) if part),
+                "participant": participant_name(run),
                 "run": run.get("run"),
                 "baseline": bool(run.get("baseline")),
                 "evaluated": bool(run.get("evaluated")),
@@ -116,31 +117,78 @@ def participant_table(table: pd.DataFrame) -> pd.DataFrame:
     return result.sort_values("mean", ascending=False, ignore_index=True)
 
 
+def participant_name(run: dict) -> str:
+    """Return the name of the contestant model of a run: its tool, its model, and its effort level."""
+    return " / ".join(part for part in (run.get("tool"), run.get("model"), run.get("effort")) if part)
+
+
+def sample_scores(run: dict) -> np.ndarray | None:
+    """Return the score of each resample of a run, or None if the run has none."""
+    values = ((run.get("metrics") or {}).get("score_range") or {}).get("scores")
+    if not isinstance(values, list) or not values or not all(isinstance(value, (int, float)) for value in values):
+        return None
+    return np.asarray(values, dtype="float64")
+
+
+def _pair_table(scores: dict[str, np.ndarray]) -> pd.DataFrame:
+    """Return, for each pair of names, the part of the resamples in which the first has the higher score.
+
+    A sample with equal scores counts as a half.
+    """
+    names = list(scores)
+    table = pd.DataFrame(index=names, columns=names, dtype="float64")
+    for first in names:
+        for second in names:
+            if first != second:
+                higher = float(np.mean(scores[first] > scores[second]))
+                table.loc[first, second] = higher + 0.5 * float(np.mean(scores[first] == scores[second]))
+    return table
+
+
 def win_probability(runs: list[dict], names: list[str]) -> pd.DataFrame:
     """Return, for each pair of runs, the part of the resamples in which the first run has the higher score.
 
-    The evaluation gives all the runs of a challenge the same samples of out-of-sample
-    days. Thus the two scores of one sample are a pair. A sample with equal scores
-    counts as a half. A value near 0.5 shows that the sequence of the two runs can be luck.
-    The table has a row and a column for each run that has the scores of its samples.
+    The evaluation gives all the runs the same samples of out-of-sample days. Thus the
+    two scores of one sample are a pair. A value near 0.5 shows that the sequence of the
+    two runs can be luck. The table has a row and a column for each run that has the
+    scores of its samples.
     """
     by_name = {run["name"]: run for run in runs}
-    scores: dict[str, list[float]] = {}
-    for name in names:
-        values = ((by_name.get(name, {}).get("metrics") or {}).get("score_range") or {}).get("scores")
-        if isinstance(values, list) and values and all(isinstance(value, (int, float)) for value in values):
-            scores[name] = values
+    scores = {name: sample_scores(by_name[name]) for name in names if name in by_name}
+    scores = {name: values for name, values in scores.items() if values is not None}
     # Only runs with the same number of samples have the same samples.
-    sizes = [len(values) for values in scores.values()]
-    usable = [name for name, values in scores.items() if len(values) == max(sizes, default=0)]
-    table = pd.DataFrame(index=usable, columns=usable, dtype="float64")
-    for first in usable:
-        for second in usable:
-            if first != second:
-                pairs = list(zip(scores[first], scores[second], strict=True))
-                wins = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a, b in pairs)
-                table.loc[first, second] = wins / len(pairs)
-    return table
+    size = max((len(values) for values in scores.values()), default=0)
+    return _pair_table({name: values for name, values in scores.items() if len(values) == size})
+
+
+def participant_win_probability(runs: list[dict], show_alarm: bool = False) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Compare the contestant models: all the runs of a model count together.
+
+    For each resample, the score of a model is the mean of the scores of its runs. The
+    runs can come from more than one challenge: the challenges have the same
+    out-of-sample days, thus they have the same samples. Return (the table of the pairs,
+    the number of runs of each model). The best model is first. A baseline is a model too.
+    """
+    groups: dict[str, list[np.ndarray]] = {}
+    for run in runs:
+        if not run.get("evaluated"):
+            continue
+        if not show_alarm and any(labels.is_alarm(label) for label in run.get("labels") or []):
+            continue
+        values = sample_scores(run)
+        if values is not None:
+            # A baseline is not a contestant model. It keeps the name of its run.
+            key = run["name"] if run.get("baseline") else participant_name(run)
+            groups.setdefault(key, []).append(values)
+    size = max((len(values) for vectors in groups.values() for values in vectors), default=0)
+    means, counts = {}, {}
+    for name, vectors in groups.items():
+        usable = [values for values in vectors if len(values) == size]
+        if usable:
+            means[name] = np.mean(usable, axis=0)
+            counts[name] = len(usable)
+    order = sorted(means, key=lambda name: -float(means[name].mean()))
+    return _pair_table({name: means[name] for name in order}), {name: counts[name] for name in order}
 
 
 def load_equity(directory: Path, segment: str) -> pd.DataFrame | None:

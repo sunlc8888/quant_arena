@@ -1,6 +1,7 @@
 # The contestant models of the evaluation, and the price table for the cost of a run.
 
-# The reasoning effort level of all the contestant models. Select it in each AI tool.
+# The reasoning effort level of the contestant models. Select it in each AI tool.
+# A contestant with its own `effort` uses that level: its tool does not have this one.
 effort: xhigh
 
 # The contestant models.
@@ -31,10 +32,11 @@ contestants:
   # --- Google, in Antigravity. Its log gives the id with the effort level at the end,
   # for example "gemini-4-neon-xhigh".
   gemini-neon: {tool: antigravity, model: "Gemini Neon", model_id: gemini-4-neon}
-  gemini-carbon: {tool: antigravity, model: "Gemini Carbon", model_id: gemini-4-carbon}
+  # The highest level of Gemini Carbon in Antigravity is high.
+  gemini-carbon: {tool: antigravity, model: "Gemini Carbon", effort: high, model_id: gemini-4-carbon}
   gemini-helium: {tool: antigravity, model: "Gemini Helium", model_id: gemini-helium}
 
-  # --- xAI, in Cursor. The platform has no reader for the session log of Cursor.
+  # --- xAI, in Cursor. The session log of Cursor has no token counts and no model name.
   grok-4.7: {tool: cursor, model: "Grok 4.7", model_id: grok-4.7}
 
   # --- DeepSeek, the service of the vendor, in DeepSeek Harness.

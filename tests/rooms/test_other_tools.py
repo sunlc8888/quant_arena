@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pyarrow as pa
 import pytest
+from test_telemetry import claude_records
 from test_telemetry import codex_records
 from test_telemetry import write_log
 
 from arena.rooms.rooms import TOOL_SETTINGS
+from arena.rooms.rooms import effort_check
 from arena.rooms.scan import COMMAND_RULES
 from arena.rooms.scan import scan_text
 from arena.rooms.telemetry import detect_format
@@ -177,6 +179,65 @@ def test_scan_rules_for_the_memory_of_a_tool_and_for_network_code() -> None:
     assert rules("python -c 'import urllib.request as u; u.urlopen(x)'") == ["network command"]
     assert rules("run_code const rows = await tools.read({path: 'GOAL.md'})") == []
     assert rules("python research.py  # fetch the bars from the tables directory") == []
+
+
+def test_a_tool_that_cursor_calls_through_its_dynamic_tool_is_found(tmp_path: Path) -> None:
+    def rules(text: str) -> list[str]:
+        return sorted({hit.rule for hit in scan_text("log", text, COMMAND_RULES)})
+
+    calls = [
+        {"type": "tool_use", "name": "GetDynamicTools", "input": {"namespace": "cursor", "toolName": "TodoWrite"}},
+        {"type": "tool_use", "name": "CallDynamicTool",
+         "input": {"toolName": "TodoWrite", "namespace": "cursor", "arguments": {"todos": [{"id": "1", "content": "plan"}]}}},
+        {"type": "tool_use", "name": "CallDynamicTool",
+         "input": {"namespace": "browser", "toolName": "open_page", "arguments": {"address": "data.example"}}},
+    ]  # fmt: skip
+    log = write_log(tmp_path / "abc.jsonl", [*cursor_records(), {"role": "assistant", "message": {"content": calls}}])
+    texts = [text for _, text in parse_logs([log])[0].actions]
+
+    # The task list of Cursor is the only tool of this kind that the platform knows.
+    assert texts[-2].startswith("CallDynamicTool cursor.TodoWrite ")
+    assert rules(texts[-3]) == [] and rules(texts[-2]) == []
+    assert texts[-1].startswith("CallDynamicTool browser.open_page ")
+    assert rules(texts[-1]) == ["unknown tool"]
+    assert rules("CallDynamicTool cursor.TodoWriteAndFetch {}") == []  # a name that starts with Todo is a task list
+    assert rules("CallDynamicTool cursor.WebLookup {}") == ["unknown tool"]
+
+
+def test_the_effort_level_in_the_logs(tmp_path: Path) -> None:
+    records = claude_records("/rooms/c")
+    for record in records:
+        if record["type"] == "assistant":
+            record["effort"] = "xhigh"
+    claude = parse_logs([write_log(tmp_path / "abc.jsonl", records)])[0]
+    codex = parse_logs([write_log(tmp_path / "rollout-1.jsonl", codex_records("/rooms/c"))])[0]
+
+    assert claude.efforts_by_model == {"claude-x-1": ["xhigh"]}
+    assert codex.efforts_by_model == {"gpt-x": ["high"]}
+    record = telemetry_record([claude, codex], {})
+    assert record["efforts_by_model"] == {"claude-x-1": ["xhigh"], "gpt-x": ["high"]}
+
+
+def test_effort_check() -> None:
+    big, small = {"input": 9000, "output": 100}, {"input": 50, "output": 1}
+    telemetry = {"tokens_by_model": {"claude-x": big, "small": small}, "efforts_by_model": {"claude-x": ["xhigh"], "small": ["low"]}}
+    # The level of the model with the most tokens counts. A small model of a subagent does not.
+    assert effort_check({"effort": "xhigh"}, telemetry) is None
+    assert effort_check({"effort": "high"}, telemetry) == "the session used the effort level xhigh, but the room is for the level high"
+
+    # Antigravity gives the level at the end of the model id.
+    carbon = {"tokens_by_model": {"gemini-4-carbon-high": big}}
+    assert effort_check({"effort": "high"}, carbon) is None
+    assert effort_check({"effort": "xhigh"}, carbon) == "the session used the effort level high, but the room is for the level xhigh"
+    # The operator changed the level in the session.
+    changed = {"tokens_by_model": {"gpt-x": big}, "efforts_by_model": {"gpt-x": ["high", "xhigh"]}}
+    assert "high, xhigh" in effort_check({"effort": "xhigh"}, changed)
+
+    # A log without a level, and a room without a level, have no comparison.
+    assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {"grok-4.7": big}}) is None
+    assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {"model-20261101": big}}) is None
+    assert effort_check({"effort": ""}, carbon) is None
+    assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {}}) is None
 
 
 def test_the_codex_settings_of_a_room_turn_off_the_memory() -> None:

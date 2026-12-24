@@ -587,6 +587,31 @@ def model_check(run: dict, telemetry: dict) -> str | None:
     return f"the session used the model {main}, but the room is for the model {declared}"
 
 
+# The words that an AI tool uses for a reasoning effort level.
+EFFORT_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
+
+
+def effort_check(run: dict, telemetry: dict) -> str | None:
+    """Return a text if the effort level of the session is not the level of the room, or None.
+
+    The operator selects the level in the AI tool by hand. Claude Code and Codex write
+    the level into the session log. Antigravity puts it at the end of the model id.
+    The comparison uses the model with the most tokens. A log without a level gives None.
+    """
+    declared = str(run.get("effort") or "").lower()
+    by_model = telemetry.get("tokens_by_model") or {}
+    if not declared or not by_model:
+        return None
+    main = max(by_model, key=lambda name: sum(by_model[name].values()))
+    seen = {str(level).lower() for level in (telemetry.get("efforts_by_model") or {}).get(main, [])}
+    last = main.rsplit("-", 1)[-1].lower()
+    if last in EFFORT_LEVELS:
+        seen.add(last)
+    if not seen or seen == {declared}:
+        return None
+    return f"the session used the effort level {', '.join(sorted(seen))}, but the room is for the level {declared}"
+
+
 def platform_files_of(record: dict) -> dict[str, str]:
     """Return the hashes of the files that the platform wrote into a room."""
     # A room from an older version of the platform has only the hashes of the settings files.
@@ -666,6 +691,9 @@ def freeze_room(
         wrong_model = model_check(record, telemetry)
         if wrong_model:
             found.append(labels.MODEL_MISMATCH)
+        wrong_effort = effort_check(record, telemetry)
+        if wrong_effort:
+            found.append(labels.EFFORT_MISMATCH)
         if hits:
             found.append(labels.OUT_OF_LIMITS)
 
@@ -690,6 +718,7 @@ def freeze_room(
             "session_logs_before_start": before_start,
             "telemetry": telemetry,
             "model_check": wrong_model,
+            "effort_check": wrong_effort,
             "evaluated": False,
         }
         (result / "run.json").write_text(json.dumps(run, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

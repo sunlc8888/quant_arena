@@ -14,6 +14,7 @@ from arena.board_data import challenges_with_results
 from arena.board_data import equity_curves
 from arena.board_data import load_runs
 from arena.board_data import participant_table
+from arena.board_data import participant_win_probability
 from arena.board_data import read_text
 from arena.board_data import runs_table
 from arena.board_data import win_probability
@@ -113,6 +114,25 @@ def test_win_probability_compares_the_scores_of_the_same_samples(results: Paths)
     assert math.isnan(table.loc["tool-m1-high__run1", "tool-m1-high__run1"])
 
 
+def test_models_are_compared_with_all_their_runs_together(results: Paths) -> None:
+    runs = load_runs(results, "crypto_cta_v1")
+    table, counts = participant_win_probability(runs)
+
+    # Model m1 has two runs. The run with the alarm label and the run without results are not in the table.
+    assert counts == {"tool / m1 / high": 2, "_baseline_flat": 1}
+    # m1: the mean of [50, 60, 65, 50] and [30, 40, 45, 50] is [40, 50, 55, 50]. The baseline has [-10, 0, 5, 50].
+    assert table.loc["tool / m1 / high", "_baseline_flat"] == pytest.approx(3.5 / 4)
+
+    table, counts = participant_win_probability(runs, show_alarm=True)
+    assert list(counts) == ["tool / m2 / high", "tool / m1 / high", "_baseline_flat"]  # the best model is first
+    # m2 has [80, 90, 95, 50]: three wins and one equal pair against m1.
+    assert table.loc["tool / m2 / high", "tool / m1 / high"] == pytest.approx(3.5 / 4)
+
+    # Runs of two challenges count together, if they have the same samples.
+    second = [dict(run, name=run["name"] + "_b") for run in runs]
+    assert participant_win_probability(runs + second)[1] == {"tool / m1 / high": 4, "_baseline_flat": 1, "_baseline_flat_b": 1}
+
+
 def test_participant_table_uses_only_evaluated_runs_of_contestants(results: Paths) -> None:
     table = runs_table(load_runs(results, "crypto_cta_v1"))
     summary = participant_table(table[~table["alarm"]])
@@ -156,6 +176,7 @@ def test_page_starts_and_shows_each_view(results: Paths, tmp_path: Path, monkeyp
     assert "隐藏了 1 次有 🚨 标签的运行" in page.caption[0].value
 
     assert any("47.5 – 67.5" in str(frame.value.to_dict()) for frame in page.dataframe)
+    assert any("模型对模型" in element.value for element in page.markdown)
     for view in ("对比", "详情"):
         page.sidebar.radio[0].set_value(view).run()
         assert not page.exception

@@ -46,7 +46,7 @@ from arena.judge.metrics import development_objective
 from arena.judge.resample import score_range
 from arena.judge.scoring import SCORING_VERSION
 from arena.judge.scoring import score
-from arena.rooms.rooms import backtest_logs
+from arena.rooms.rooms import effort_check
 from arena.rooms.rooms import model_check
 from arena.rooms.rooms import passing_snapshots
 from arena.rooms.rooms import platform_files_of
@@ -124,19 +124,6 @@ def _own_file(room: Path, name: str) -> bool:
     return path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(room.resolve())
 
 
-def _trial_sharpes(room: Path) -> list[float]:
-    """Return the validation Sharpe ratio of each backtest that the contestant model ran."""
-    values = []
-    for _, log in backtest_logs(room / "logs"):
-        try:
-            sharpe = json.loads(log.read_text(encoding="utf-8"))["segments"]["valid"]["sharpe"]
-        except (KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        if isinstance(sharpe, (int, float)):
-            values.append(float(sharpe))
-    return values
-
-
 def _skip_links(directory: str, names: list[str]) -> list[str]:
     return [name for name in names if (Path(directory) / name).is_symlink()]
 
@@ -208,6 +195,10 @@ def evaluate_run(
         found.discard(labels.MODEL_MISMATCH)
         if run["model_check"]:
             found.add(labels.MODEL_MISMATCH)
+        run["effort_check"] = effort_check(run, telemetry)
+        found.discard(labels.EFFORT_MISMATCH)
+        if run["effort_check"]:
+            found.add(labels.EFFORT_MISMATCH)
 
     outputs: dict[str, BacktestOutput] = {}
     errors = []
@@ -309,7 +300,6 @@ def evaluate_run(
                 valid_sharpe=segments["valid"]["sharpe"],
                 valid_sharpe_double_cost=double_cost["sharpe"],
                 trials=max(1, platform_trials, reported or 0),
-                trial_sharpes=_trial_sharpes(room),
                 valid_returns=daily_returns(outputs["valid"]),
             ),
             score_range=score_range(

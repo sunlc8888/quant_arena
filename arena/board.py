@@ -20,9 +20,11 @@ from arena.board_data import challenges_with_results
 from arena.board_data import equity_curves
 from arena.board_data import load_runs
 from arena.board_data import participant_table
+from arena.board_data import participant_win_probability
 from arena.board_data import read_text
 from arena.board_data import runs_table
 from arena.board_data import win_probability
+from arena.config import Paths
 from arena.config import load_paths
 
 # Categorical colors in a fixed sequence, for a light and for a dark chart surface.
@@ -136,7 +138,7 @@ def line_chart(curves: pd.DataFrame, value: str, title: str, pattern: str, slots
     )
 
 
-def board_view(table: pd.DataFrame) -> None:
+def board_view(table: pd.DataFrame, runs: list[dict], paths: Paths, challenges: list[str]) -> None:
     st.subheader("榜单")
     left, right = st.columns([1, 1])
     show_alarm = left.toggle("显示有 🚨 标签的运行", value=False)
@@ -163,6 +165,22 @@ def board_view(table: pd.DataFrame) -> None:
             },
         )
         st.caption("两次运行只能显示离散程度，不能给出置信区间。")
+
+    pooled = len(challenges) > 1 and st.toggle("成对比较合并全部考题的运行", value=False)
+    source = [run for name in challenges for run in load_runs(paths, name)] if pooled else runs
+    chances, counts = participant_win_probability(source, show_alarm)
+    if len(chances) >= 2:
+        st.markdown("**模型对模型：行的平均总分高于列的概率**")
+        names = {name: f"{name}（{counts[name]} 次）" for name in chances.index}
+        shown_chances = (chances * 100).rename(index=names, columns=names)
+        st.dataframe(
+            shown_chances,
+            column_config={name: st.column_config.NumberColumn(format="%.0f%%") for name in shown_chances.columns},
+        )
+        st.caption(
+            "这个表把一个模型的全部运行合在一起。在每一组重采样里，模型的分数是它各次运行的平均总分。"
+            "接近 50% 表示两个模型的先后有可能只是运气。高于 95% 或低于 5% 表示差别是稳定的。括号里是运行的次数。",
+        )
 
     st.markdown("**全部运行和基准**")
     rows = visible.sort_values(column, ascending=ascending, na_position="last").copy()
@@ -269,6 +287,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
     reasons = []
     if run.get("model_check"):
         reasons.append({"来源": "模型不符", "内容": run["model_check"]})
+    if run.get("effort_check"):
+        reasons.append({"来源": "档位不符", "内容": run["effort_check"]})
     for check, problems in (run.get("checks") or {}).items():
         reasons += [{"来源": f"检查：{check}", "内容": problem} for problem in problems]
     reasons += [
@@ -301,6 +321,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 + ("、".join(f"{kind} {count:,}" for kind, count in tokens.items()) if tokens and sum(tokens.values()) else "日志里没有"),
                 f"等效成本：{text_number(row['cost_usd'], '.2f')} USD",
                 f"实际运行的模型：{', '.join(telemetry.get('models') or []) or '—'}",
+                "日志里的档位："
+                + ("、".join(sorted({level for levels in (telemetry.get('efforts_by_model') or {}).values() for level in levels})) or "—"),
             ]
             st.text("\n".join(lines))
 
@@ -336,6 +358,7 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 ("空头的价格盈亏（USDT）", audit.get("short_profit"), ",.2f"),
                 ("R²", audit.get("r_squared"), ".2f"),
                 ("Deflated Sharpe（验证段）", audit.get("deflated_sharpe_valid"), ".2f"),
+                ("门槛：同样次数的无能力试验里最好的验证段 Sharpe", audit.get("best_sharpe_without_skill"), ".2f"),
                 ("试验次数（计算用，取下面两项里较大的）", audit.get("trials"), ".0f"),
                 ("平台记录的回测次数", audit.get("trials_platform"), ".0f"),
                 ("参赛模型自报的试验次数（未验证）", audit.get("trials_reported"), ".0f"),
@@ -416,7 +439,7 @@ def main() -> None:
     st.sidebar.caption("这个页面只读结果目录。它不能创建考题，也不能启动运行。")
 
     if view == "榜单":
-        board_view(table)
+        board_view(table, runs, paths, challenges)
     elif view == "对比":
         compare_view(table, runs)
     else:

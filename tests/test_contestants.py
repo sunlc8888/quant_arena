@@ -18,7 +18,10 @@ def test_the_contestants_of_the_repository() -> None:
     tokens = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 0}
 
     assert len(contestants) == 17
-    assert {contestant.effort for contestant in contestants.values()} == {"xhigh"}
+    # All the contestants use the level xhigh, but one: the highest level of Gemini Carbon in its tool is high.
+    efforts = {contestant.name: contestant.effort for contestant in contestants.values()}
+    assert efforts.pop("gemini-carbon") == "high"
+    assert set(efforts.values()) == {"xhigh"}
     # The names give 17 different room directories.
     assert len({room_name(c.tool, c.model, 1, c.name) for c in contestants.values()}) == 17
     for contestant in contestants.values():

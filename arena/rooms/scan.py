@@ -34,6 +34,12 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        # Cursor calls some of its tools through CallDynamicTool. The platform knows only the
+        # task list of Cursor. A different tool can be a browser or a search.
+        "unknown tool",
+        re.compile(r"\bCallDynamicTool (?!cursor\.Todo\w*(?:\s|$))"),
+    ),
+    (
         # The memory that an AI tool keeps from its earlier sessions. A session that reads it
         # can get the results of an earlier run of the same challenge.
         "tool memory",

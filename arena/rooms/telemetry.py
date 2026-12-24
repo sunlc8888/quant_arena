@@ -58,6 +58,8 @@ class SessionSummary:
     last_utc: str | None = None
     # (source, text) for each tool call of the model and for each tool result.
     actions: list[tuple[str, str]] = field(default_factory=list)
+    # The reasoning effort levels that the log gives for each model. Not all the tools write them.
+    efforts_by_model: dict[str, list[str]] = field(default_factory=dict)
     # The records in which the AI tool gave its memory of earlier sessions to the model.
     tool_memory: list[str] = field(default_factory=list)
 
@@ -195,6 +197,7 @@ def parse_claude(paths: list[Path]) -> SessionSummary:
                 synthetic = model.startswith("<")
                 if not synthetic:
                     _add(summary.models, model)
+                    _add(summary.efforts_by_model.setdefault(model or "unknown", []), record.get("effort"))
                 # One message can be in more than one record. Count its usage one time.
                 if isinstance(message.get("usage"), dict) and not synthetic:
                     key = str(message.get("id") or record.get("requestId") or f"{path.name}:{number}")
@@ -249,6 +252,8 @@ def parse_codex(paths: list[Path]) -> SessionSummary:
                 _add(summary.cwds, payload.get("cwd"))
                 _add(summary.models, payload.get("model"))
                 _add(file_models, payload.get("model"))
+                if isinstance(payload.get("model"), str):
+                    _add(summary.efforts_by_model.setdefault(payload["model"], []), payload.get("effort"))
             elif kind == "event_msg" and sub == "token_count":
                 info = payload.get("info")
                 if isinstance(info, dict) and isinstance(info.get("total_token_usage"), dict):
@@ -349,7 +354,13 @@ def parse_cursor(paths: list[Path]) -> SessionSummary:
                     continue
                 if role == "assistant" and block.get("type") == "tool_use":
                     summary.tool_calls += 1
-                    summary.actions.append((source, f"{block.get('name')} {_text(block.get('input'))}"))
+                    name, value = block.get("name"), block.get("input")
+                    if name == "CallDynamicTool" and isinstance(value, dict):
+                        # This tool calls a different tool. Put the name of that tool first: the scan reads it.
+                        target = f"{value.get('namespace')}.{value.get('toolName')}"
+                        summary.actions.append((source, f"{name} {target} {_text(value.get('arguments'))}"))
+                    else:
+                        summary.actions.append((source, f"{name} {_text(value)}"))
                 elif block.get("type") == "tool_result":
                     summary.actions.append((source, _text(block.get("content"))))
     return summary
@@ -585,7 +596,11 @@ def telemetry_record(summaries: list[SessionSummary], prices: dict[str, dict[str
     tokens = dict.fromkeys(TOKEN_KINDS, 0)
     tokens_by_model: dict[str, dict[str, int]] = {}
     models: list[str] = []
+    efforts: dict[str, list[str]] = {}
     for summary in summaries:
+        for model, levels in summary.efforts_by_model.items():
+            for level in levels:
+                _add(efforts.setdefault(model, []), level)
         for kind in TOKEN_KINDS:
             tokens[kind] += summary.tokens[kind]
         for model, values in summary.tokens_by_model.items():
@@ -600,6 +615,7 @@ def telemetry_record(summaries: list[SessionSummary], prices: dict[str, dict[str
         "formats": [summary.format for summary in summaries],
         "files": sorted({name for summary in summaries for name in summary.files}),
         "models": models,
+        "efforts_by_model": {model: levels for model, levels in efforts.items() if levels},
         "work_directories": sorted({cwd for summary in summaries for cwd in summary.cwds}),
         "api_calls": sum(summary.api_calls for summary in summaries),
         "tool_calls": sum(summary.tool_calls for summary in summaries),

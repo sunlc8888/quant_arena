@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from arena.judge import labels
+from arena.judge.audit import best_sharpe_without_skill
 from arena.judge.audit import deflated_sharpe
 from arena.judge.scoring import norm
 from arena.judge.scoring import score
@@ -140,9 +141,6 @@ def test_deflated_sharpe_goes_down_with_more_trials() -> None:
     assert 0.9 < one <= 1.0
     assert many < ten < one
 
-    # With trials that were all very different, the correction is larger.
-    wide = deflated_sharpe(returns, trials=10, trial_sharpes=[-3.0, 0.0, 3.0, 6.0])
-    assert wide < ten
     assert math.isnan(deflated_sharpe(np.zeros(100), trials=5))
 
 
@@ -159,9 +157,24 @@ def test_missing_deliverables_have_a_place_in_the_sequence() -> None:
     assert labels.finish(found) == [labels.LOW_ACTIVITY, labels.MISSING_DELIVERABLES, labels.OUT_OF_LIMITS]
 
 
-def test_deflated_sharpe_with_trials_that_are_all_the_same() -> None:
-    returns = np.array([0.02, -0.01, 0.015, -0.005, 0.01] * 40)
-    # The trials have no variance. The correction must still go down with more trials.
-    one = deflated_sharpe(returns, 1, [1.5])
-    many = deflated_sharpe(returns, 50, [1.5] * 50)
-    assert many < one
+def test_best_sharpe_of_trials_without_skill() -> None:
+    # One trial has no selection. More trials give a higher best value.
+    assert best_sharpe_without_skill(365, 1) == 0.0
+    values = [best_sharpe_without_skill(365, trials) for trials in (10, 100, 1000)]
+    assert values == sorted(values) and values[0] > 1.0
+    # 100 trials on one year: sqrt(365 / 364) * 2.5306 = 2.534.
+    assert values[1] == pytest.approx(2.534, abs=0.002)
+    # More days make the estimate of each trial more exact, thus the best value is lower.
+    assert best_sharpe_without_skill(730, 100) < values[1]
+    assert math.isnan(best_sharpe_without_skill(2, 100))
+
+
+def test_deflated_sharpe_is_one_half_at_the_best_sharpe_without_skill() -> None:
+    noise = np.random.default_rng(3).normal(0.0, 1.0, 365)
+    noise = (noise - noise.mean()) / noise.std(ddof=1)
+    # The annual Sharpe ratio of this sample is equal to the best value of 100 trials without skill.
+    target = best_sharpe_without_skill(365, 100) / math.sqrt(365)
+    returns = 0.01 * target + 0.01 * noise
+
+    assert deflated_sharpe(returns, 100) == pytest.approx(0.5, abs=1e-6)
+    assert deflated_sharpe(returns, 10) > 0.5 > deflated_sharpe(returns, 1000)
