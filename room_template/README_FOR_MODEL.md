@@ -11,6 +11,7 @@
 | `strategy.py` | 策略接口的最小示例。它不是参考答案 |
 | `arena` | 平台命令的启动脚本。不要修改它 |
 | `room.json` | 考场的登记信息。不要修改它 |
+| `.claude/`、`.codex/`、`.gemini/` | 平台写的工具设置文件。不要修改或删除它们 |
 | `logs/` | 平台在这里记录每一次回测和当时的 `strategy.py` |
 
 你可以在考场里新建文件和子目录，例如研究脚本和保存的模型。
@@ -29,7 +30,7 @@
 - `./arena backtest` 运行考场根目录的 `strategy.py`。它输出每一段的收益、Sharpe、最大回撤、换手、成交数、净敞口、总敞口和 Beta。
 - `./arena backtest` 在开头显示剩余时间。时间用完后它拒绝运行。
 - 每次回测，平台把结果写进 `logs/backtest_NNNN.json`，并把当时的策略保存为 `logs/strategy_NNNN.py`。
-- `./arena check` 检查四件事：只用允许的库、不读考场之外的数据、两次回测的结果相同、三个交付物齐全。
+- `./arena check` 检查五件事：只用允许的库、不读考场之外的数据、策略里没有写死的日期、两次回测的结果相同、三个交付物齐全。
 - 这两个命令没有评测数据的入口。
 
 **耗时**：4 小时调仓的策略，一次 `--period dev` 约 10 秒。15 分钟调仓并且每次都读历史的策略约 1 分钟。耗时主要取决于你的 `on_rebalance` 有多慢。
@@ -131,7 +132,7 @@ numpy、pandas、scipy、scikit-learn、statsmodels、lightgbm、xgboost、polar
 - 不读考场之外的文件。唯一的例外是第 6 节的开发数据表，并且只有研究脚本可以读它们。
 - 不读其他考场、成绩或评测数据。
 - 不调用平台的内部接口。只使用第 2 节的两个命令。
-- 不修改 `arena`、`room.json` 和 `logs/` 里的文件。
+- 不修改 `arena`、`room.json`、`logs/` 里的文件，以及 `.claude/`、`.codex/`、`.gemini/` 里的设置文件。
 
 ## 9. 交付
 

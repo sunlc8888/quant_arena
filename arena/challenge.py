@@ -90,6 +90,7 @@ class Challenge:
     rules: Rules
     budget_minutes: int
     runs_per_model: int
+    evaluate_backtest_minutes: int
     date_literal_threshold: date
     instruments: dict[str, InstrumentSpec]
     # Fingerprints of the raw files. An empty text means "not recorded yet".
@@ -148,6 +149,7 @@ def load_challenge(challenge: str | Path) -> Challenge:
         ),
         budget_minutes=int(raw["budget"]["minutes"]),
         runs_per_model=int(raw["budget"]["runs_per_model"]),
+        evaluate_backtest_minutes=int(raw["budget"].get("evaluate_backtest_minutes", 20)),
         date_literal_threshold=raw.get("scan", {}).get("date_literal_threshold", periods["test"]["start"]),
         instruments={
             code: InstrumentSpec(

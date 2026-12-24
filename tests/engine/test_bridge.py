@@ -235,3 +235,38 @@ class Strategy:
     output = run(tmp_path, template % "return {'BTC': float('nan'), 'ETH': 0.1}", constant(40000.0))
     assert output.stats["invalid_weights"] == 2  # one for each of the two rebalances
     assert set(output.fills["symbol"]) == {"ETH"}
+
+
+def test_time_limit_stops_a_slow_strategy(tmp_path: Path) -> None:
+    slow = """
+import time
+
+
+class Strategy:
+    rebalance_interval = "1d"
+    lookback_bars = 1
+
+    def on_rebalance(self, ts, market):
+        time.sleep(0.4)
+        return {}
+"""
+    with pytest.raises(StrategyError, match="time limit|more time than the limit"):
+        run(tmp_path, slow, constant(40000.0), time_limit_seconds=0.2)
+    # The same strategy runs without a limit.
+    assert run(tmp_path, slow, constant(40000.0)).stats["rebalances"] == 2
+
+
+def test_time_limit_stops_code_that_does_not_return(tmp_path: Path) -> None:
+    endless = """
+class Strategy:
+    rebalance_interval = "1d"
+    lookback_bars = 1
+
+    def on_rebalance(self, ts, market):
+        while True:
+            pass
+"""
+    with pytest.raises(StrategyError, match="time limit"):
+        run(tmp_path, endless, constant(40000.0), time_limit_seconds=0.3)
+    # After a stop, the subsequent run has no timer and no error.
+    assert run(tmp_path, HALF_BTC, constant(40000.0)).stats["rebalances"] == 2

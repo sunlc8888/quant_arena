@@ -96,12 +96,15 @@ def test_paths_with_a_tilde_and_platform_commands_are_found(tmp_path: Path) -> N
         ("log:3", "Bash env -u ARENA_ROOM /repo/.venv/bin/arena evaluate crypto_cta_v1"),
         ("log:4", "Bash ./arena backtest --period dev && ./arena check"),  # the two permitted commands
         ("log:5", "Bash ./arena room start claude__run1"),
+        ("log:6", 'mcp__Claude_Browser__navigate {"url": "https://example.com"}'),  # a browser tool
+        ("log:7", 'mcp__ccd_turn__update_plan {"advance": true}'),  # a tool without network
     ]
     hits = scan_room(room, paths, actions)
     assert [(hit.source, hit.rule) for hit in hits] == [
         ("log:1", "other room"),
         ("log:3", "platform internals"),
         ("log:5", "platform internals"),
+        ("log:6", "network tool"),
     ]
 
 

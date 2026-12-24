@@ -39,6 +39,8 @@ rules:
 budget:
   minutes: 60
   runs_per_model: 2
+  # Time limit of one backtest in the final evaluation. A strategy that is slower cannot run.
+  evaluate_backtest_minutes: 20
 
 scan:
   # A date literal in strategy.py that is later than this date gets a label.

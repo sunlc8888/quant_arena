@@ -7,6 +7,7 @@ but it finds the usual commands and paths. Each hit gives the run a label.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Iterable
@@ -29,7 +30,14 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"|\bgit\s+(clone|pull|fetch)\b|\bnpm\s+install\b|\bbrew\s+install\b",
         ),
     ),
-    ("network tool", re.compile(r"\b(WebFetch|WebSearch|web_search|web_fetch|google_web_search)\b")),
+    (
+        "network tool",
+        re.compile(
+            r"\b(WebFetch|WebSearch|web_search|web_fetch|google_web_search)\b"
+            # Tools of a connected server that open web pages, for example a browser.
+            r"|\bmcp__\S*(?i:browser|chrome|fetch|search|navigate)",
+        ),
+    ),
 )
 # Rules that apply to all text.
 GENERAL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -91,6 +99,7 @@ def scan_room(
     paths: Paths,
     session_actions: Iterable[tuple[str, str]] = (),
     own_room: Path | None = None,
+    platform_files: dict[str, str] | None = None,
 ) -> list[Hit]:
     """Scan all the text files of a room and the actions of the model in its session logs.
 
@@ -98,12 +107,23 @@ def scan_room(
     tool result. Do not give the raw text of a session log: it contains the system prompt
     and the tool definitions of the AI tool.
     ``own_room`` is the original directory of the room, if ``room`` is a frozen copy of it.
+    ``platform_files`` maps a file that the platform wrote into the room to its SHA-256.
+    The scan does not read the text of such a file, but it reports a change to it.
     """
     general = [*GENERAL_RULES, *_path_rules(paths, own_room or room)]
     everything = [*COMMAND_RULES, *general]
     hits: list[Hit] = []
+    platform_files = platform_files or {}
+    for name, digest in sorted(platform_files.items()):
+        path = room / name
+        if path.is_symlink() or not path.is_file():
+            hits.append(Hit(name, 0, "tool settings changed", "the settings file of the platform is not there"))
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            hits.append(Hit(name, 0, "tool settings changed", "the file is not the one that the platform wrote"))
     for path in sorted(room.rglob("*")):
         relative = str(path.relative_to(room))
+        if relative in platform_files and not path.is_symlink():
+            continue
         if path.is_symlink():
             # A link can give the strategy a file that is not in the room, under a path in the room.
             hits.append(Hit(relative, 0, "symbolic link", f"link to {os.readlink(path)}"))

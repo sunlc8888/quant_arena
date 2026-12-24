@@ -34,6 +34,33 @@ TEMPLATE_DIR = REPO_ROOT / "room_template"
 TEMPLATE_DOCS = ("GOAL.md", "README_FOR_MODEL.md")
 # Permitted time between the end of a backtest and the write of its snapshot.
 SNAPSHOT_SLACK_SECONDS = 120
+
+# Settings files of the AI tools. Each room gets all of them, thus all rooms are the same.
+# They turn off the web tools of each tool. They cannot make sure that a tool has no
+# network: a shell command can still use it. The scan after the run is the second control.
+TOOL_SETTINGS: dict[str, str] = {
+    # Claude Code: a tool name in "deny" removes the tool from the session.
+    ".claude/settings.json": json.dumps(
+        {"permissions": {"deny": ["WebFetch", "WebSearch", "Bash(curl *)", "Bash(wget *)"]}},
+        indent=2,
+    )
+    + "\n",
+    # Codex reads this file only after the operator trusts the project.
+    ".codex/config.toml": (
+        "# Written by the platform. Do not change this file.\n"
+        'web_search = "disabled"\n'
+        'sandbox_mode = "workspace-write"\n'
+        "\n"
+        "[sandbox_workspace_write]\n"
+        "network_access = false\n"
+    ),
+    # Gemini CLI reads this file only in a trusted folder.
+    ".gemini/settings.json": json.dumps(
+        {"tools": {"exclude": ["google_web_search", "web_fetch"], "sandboxNetworkAccess": False}},
+        indent=2,
+    )
+    + "\n",
+}
 START_PROMPT = TEMPLATE_DIR / "START_PROMPT.md"
 
 
@@ -78,6 +105,7 @@ def render_template(challenge: Challenge, paths: Paths) -> dict[str, bytes]:
         "valid_start": challenge.valid.start.isoformat(),
         "valid_end": challenge.valid.end.isoformat(),
         "budget_minutes": challenge.budget_minutes,
+        "evaluate_backtest_minutes": challenge.evaluate_backtest_minutes,
         "tables_dir": str(paths.data_root / challenge.id / "tables"),
         "python": str(Path(sys.prefix) / "bin" / "python"),
     }
@@ -86,6 +114,8 @@ def render_template(challenge: Challenge, paths: Paths) -> dict[str, bytes]:
         for name in TEMPLATE_DOCS
     }
     files["strategy.py"] = (TEMPLATE_DIR / "strategy.py").read_bytes()
+    for name, text in TOOL_SETTINGS.items():
+        files[name] = text.encode("utf-8")
     return files
 
 
@@ -170,6 +200,7 @@ def create_room(
     files = render_template(challenge, paths)
     room.mkdir(parents=True)
     for file_name, content in files.items():
+        (room / file_name).parent.mkdir(parents=True, exist_ok=True)
         (room / file_name).write_bytes(content)
     (room / "logs").mkdir()
 
@@ -197,6 +228,8 @@ def create_room(
         "started_utc": None,
         "deadline_utc": None,
         "template_sha256": template_hash(files),
+        # The scan reports a settings file that the contestant model changed or removed.
+        "tool_settings": {name: hashlib.sha256(files[name]).hexdigest() for name in TOOL_SETTINGS},
         "platform_version": arena.__version__,
     }
     _write_record(paths, room, record)
@@ -272,7 +305,13 @@ def select_final_strategy(room: Path, deadline: datetime, frozen: datetime) -> t
     return (snapshots[0] if snapshots else None), True
 
 
-def scan_frozen(paths: Paths, result: Path, room: Path, record_changed: bool) -> tuple[list[Hit], dict, list[str]]:
+def scan_frozen(
+    paths: Paths,
+    result: Path,
+    room: Path,
+    record_changed: bool,
+    tool_settings: dict[str, str] | None = None,
+) -> tuple[list[Hit], dict, list[str]]:
     """Scan a frozen run: its room snapshot and the actions of the model in its session logs.
 
     Return (hits, telemetry, names of the session logs). ``room`` is the original
@@ -283,7 +322,7 @@ def scan_frozen(paths: Paths, result: Path, room: Path, record_changed: bool) ->
     summaries = parse_logs(copied)
     actions = [(f"session_log/{source}", text) for summary in summaries for source, text in summary.actions]
 
-    hits = scan_room(result / "room", paths, actions, own_room=room)
+    hits = scan_room(result / "room", paths, actions, own_room=room, platform_files=tool_settings)
     if record_changed:
         hits.append(Hit("room.json", 0, "room record changed", "room.json is not the same as the record of the platform"))
     for summary in summaries:
@@ -330,7 +369,7 @@ def freeze_room(
             target = result / "session_log" / f"{number:02d}_{path.name}"
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(path, target)
-        hits, telemetry, logs = scan_frozen(paths, result, room, copy_changed)
+        hits, telemetry, logs = scan_frozen(paths, result, room, copy_changed, record.get("tool_settings"))
         final, late = select_final_strategy(snapshot, deadline, frozen)
 
         found = []

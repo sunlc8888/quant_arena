@@ -8,6 +8,7 @@ funding, then the bridge sends the orders. The orders fill at the close of that 
 
 from __future__ import annotations
 
+import time
 import traceback
 from collections.abc import Callable
 
@@ -30,6 +31,7 @@ from arena.engine.nautilus_ext.instruments import VENUE
 from arena.engine.template import NANOS_PER_MINUTE
 from arena.engine.template import LoadedStrategy
 from arena.engine.template import MarketData
+from arena.engine.template import StrategyTimeout
 from arena.engine.template import clean_weights
 
 TIMER = "ARENA-TICK"
@@ -56,8 +58,11 @@ class WeightBridge(Strategy):
         start_ns: int,
         end_ns: int,
         bar_minutes: int,
+        deadline: float | None = None,
     ) -> None:
         super().__init__(config)
+        # A value of time.monotonic(). After it, the run stops with an error.
+        self._deadline = deadline
         self._contestant = contestant
         self._market = market
         self._set_market_state = set_market_state
@@ -154,6 +159,8 @@ class WeightBridge(Strategy):
 
     def _tick(self, now_ns: int) -> None:
         """Do the work for the bar that closed at ``now_ns``."""
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise StrategyTimeout("The backtest took more time than the limit.")
         row = self._row0 + (now_ns - self._start_ns) // self._bar_ns
         close = self._close[row]
         equity = self.portfolio.equity(VENUE)[USDT].as_double()
@@ -236,6 +243,13 @@ class WeightBridge(Strategy):
             self._send(index, -float(self._qty[index]))
 
     def on_order_filled(self, event: object) -> None:
+        try:
+            self._record_fill(event)
+        except Exception as error:  # noqa: BLE001  The time limit can stop the code at this point.
+            if self.error is None:
+                self.error = (error, traceback.format_exc())
+
+    def _record_fill(self, event: object) -> None:
         index = self._index[str(event.instrument_id)]
         quantity = event.last_qty.as_double()
         signed = quantity if event.order_side == OrderSide.BUY else -quantity

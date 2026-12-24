@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import signal
+import threading
 import time
+from collections.abc import Iterator
 from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -28,12 +32,38 @@ from arena.engine.nautilus_ext.venue import make_engine
 from arena.engine.template import NANOS_PER_MINUTE
 from arena.engine.template import MarketData
 from arena.engine.template import StrategyError
+from arena.engine.template import StrategyTimeout
 from arena.engine.template import load_strategy
 from arena.engine.template import make_market
 from arena.engine.template import strategy_environment
 
 # The market data of a challenge, kept in memory between the runs of one process.
 _DATA_CACHE: dict[tuple[str, bool], MarketData] = {}
+
+
+@contextlib.contextmanager
+def time_limit(seconds: float | None) -> Iterator[None]:
+    """Stop the strategy code with an error after a number of seconds.
+
+    The limit uses a timer signal. Thus it also stops code that does not return, for
+    example an endless loop. The signal is available only in the main thread. In another
+    thread, the bridge still examines the time at each bar.
+    """
+    usable = bool(seconds) and threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
+    if not usable:
+        yield
+        return
+
+    def stop(_number: int, _frame: object) -> None:
+        raise StrategyTimeout(f"The backtest took more than {seconds / 60:g} minutes. That is the time limit.")
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def load_market_data(challenge: Challenge, paths: Paths, with_sealed: bool = False) -> MarketData:
@@ -73,6 +103,7 @@ def run_engine(
     cost_multiplier: int = 1,
     tearsheet_path: Path | None = None,
     strategy_source: bytes | None = None,
+    time_limit_seconds: float | None = None,
 ) -> BacktestOutput:
     """Run one backtest with data that is in memory.
 
@@ -98,7 +129,8 @@ def run_engine(
     )
     try:
         engine.add_data([*bars, *funding])
-        with strategy_environment(strategy_path.parent):
+        deadline = time.monotonic() + time_limit_seconds if time_limit_seconds else None
+        with strategy_environment(strategy_path.parent), time_limit(time_limit_seconds):
             loaded = load_strategy(strategy_path, challenge, strategy_source)
             market, set_market_state = make_market(
                 data,
@@ -118,6 +150,7 @@ def run_engine(
                 start_ns=start_ns,
                 end_ns=end_ns,
                 bar_minutes=challenge.bar_minutes,
+                deadline=deadline,
             )
             engine.add_strategy(bridge)
             engine.run()
@@ -210,6 +243,7 @@ def run_backtest(
     cost_multiplier: int = 1,
     tearsheet_path: Path | None = None,
     strategy_source: bytes | None = None,
+    time_limit_seconds: float | None = None,
 ) -> BacktestOutput:
     """Run one backtest on a segment: "train", "valid", or "test".
 
@@ -240,4 +274,5 @@ def run_backtest(
         cost_multiplier=cost_multiplier,
         tearsheet_path=tearsheet_path,
         strategy_source=strategy_source,
+        time_limit_seconds=time_limit_seconds,
     )

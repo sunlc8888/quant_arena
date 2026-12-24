@@ -61,6 +61,7 @@ def make_challenge(
         rules=Rules(Decimal(starting_balance), Decimal("0.0006"), max_weight, max_leverage, 200),
         budget_minutes=60,
         runs_per_model=2,
+        evaluate_backtest_minutes=20,
         date_literal_threshold=date(2024, 1, 4),
         instruments={
             "BTC": InstrumentSpec("BTC", 2, 3, Decimal("50")),
@@ -164,6 +165,7 @@ def run(
     funding: list[tuple[str, str, int, int]] | None = None,
     gaps: set[tuple[int, str]] | None = None,
     challenge: Challenge | None = None,
+    time_limit_seconds: float | None = None,
 ) -> BacktestOutput:
     """Write a strategy file and run it on the synthetic segment."""
     path = tmp_path / "strategy.py"
@@ -178,4 +180,5 @@ def run(
         period="train",
         start_ns=START,
         end_ns=END,
+        time_limit_seconds=time_limit_seconds,
     )

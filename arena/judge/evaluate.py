@@ -129,7 +129,15 @@ def _run_in_copy(room: Path, challenge: Challenge, paths: Paths, period: str, so
     with tempfile.TemporaryDirectory(prefix="arena_evaluate_") as temporary:
         copy = Path(temporary) / "room"
         shutil.copytree(room, copy, symlinks=True, ignore=_skip_links)
-        return run_backtest(challenge, paths, copy / "strategy.py", period, strategy_source=source, **options)
+        return run_backtest(
+            challenge,
+            paths,
+            copy / "strategy.py",
+            period,
+            strategy_source=source,
+            time_limit_seconds=challenge.evaluate_backtest_minutes * 60,
+            **options,
+        )
 
 
 def _same(first: BacktestOutput, second: BacktestOutput) -> bool:
@@ -161,7 +169,7 @@ def evaluate_run(
         changed = bool(run.get("room_record_changed")) or any(
             hit.get("rule") == "room record changed" for hit in run.get("scan_hits", [])
         )
-        hits, telemetry, logs = scan_frozen(paths, result, original_room, changed)
+        hits, telemetry, logs = scan_frozen(paths, result, original_room, changed, run.get("tool_settings"))
         run.update(scan_hits=[hit.__dict__ for hit in hits], telemetry=telemetry, session_logs=logs)
         found.discard(labels.OUT_OF_LIMITS)
         if hits:

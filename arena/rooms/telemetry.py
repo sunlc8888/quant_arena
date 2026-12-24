@@ -23,7 +23,8 @@ import yaml
 from arena.config import REPO_ROOT
 
 PRICES_FILE = REPO_ROOT / "models.yaml"
-TOKEN_KINDS = ("input", "cache_read", "cache_write", "output")
+# cache_write_1h: cache writes with a lifetime of 1 hour. Only Claude Code logs give them apart.
+TOKEN_KINDS = ("input", "cache_read", "cache_write", "cache_write_1h", "output")
 
 
 @dataclass
@@ -133,7 +134,11 @@ def parse_claude(paths: list[Path]) -> SessionSummary:
     for usage in usage_by_message.values():
         summary.tokens["input"] += int(usage.get("input_tokens") or 0)
         summary.tokens["cache_read"] += int(usage.get("cache_read_input_tokens") or 0)
-        summary.tokens["cache_write"] += int(usage.get("cache_creation_input_tokens") or 0)
+        written = int(usage.get("cache_creation_input_tokens") or 0)
+        detail = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
+        long_lived = min(written, int(detail.get("ephemeral_1h_input_tokens") or 0))
+        summary.tokens["cache_write_1h"] += long_lived
+        summary.tokens["cache_write"] += written - long_lived
         summary.tokens["output"] += int(usage.get("output_tokens") or 0)
     return summary
 
@@ -234,13 +239,16 @@ def equivalent_cost(tokens: dict[str, int], models: list[str], prices: dict[str,
     """
     if len(models) != 1:
         return None
-    # The longest model id of the table that is the start of the model id of the log.
-    matches = [name for name in prices if models[0].startswith(name)]
+    # A key applies to the same model id, and to an id that continues with "-". The longest key wins.
+    model = models[0]
+    matches = [name for name in prices if model == name or model.startswith(name + "-")]
     if not matches:
         return None
-    price = prices[max(matches, key=len)]
+    price = dict(prices[max(matches, key=len)])
+    # A vendor without a separate price for a long cache lifetime uses its cache write price.
+    price.setdefault("cache_write_1h", price.get("cache_write"))
     try:
-        return sum(tokens[kind] / 1_000_000 * float(price[kind]) for kind in TOKEN_KINDS)
+        return sum(tokens.get(kind, 0) / 1_000_000 * float(price[kind]) for kind in TOKEN_KINDS)
     except (KeyError, TypeError, ValueError):
         return None
 

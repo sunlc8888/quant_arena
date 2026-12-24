@@ -35,6 +35,10 @@ class StrategyError(Exception):
     """The strategy file does not obey the template, or the strategy code failed."""
 
 
+class StrategyTimeout(StrategyError):
+    """The backtest of a strategy took more time than the limit."""
+
+
 @dataclass(frozen=True)
 class BarArrays:
     """The bars of one interval for all instruments, as arrays."""

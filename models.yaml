@@ -1,21 +1,81 @@
 # Price table for the equivalent cost of a run.
 #
-# The values are USD for one million tokens, from the public price list of each vendor.
+# The values are USD for one million tokens, standard on-demand tier, no batch discount.
 # A subscription has no bill for each call. Thus the cost on the leaderboard is an
 # equivalent cost: tokens multiplied by these prices.
 #
-# The key is the model id as the session log of the AI tool gives it. A key can be the
-# start of a model id: "claude-fable-5" also applies to "claude-fable-5-2".
+# Source: the public price pages of each vendor, read on 2026-12-24 by an automated
+# reader. Do a check of the rows that you use before you rely on a cost.
+#
+# The key is the model id as the session log of the AI tool gives it. A key also applies
+# to a model id that continues with "-", for example "claude-fable-5-2" applies to
+# "claude-fable-5-2-20261101". If more than one key applies, the longest key wins.
 # A model that is not in this table gets the cost "unavailable".
 #
-# Fill in the prices of the models that you use. Example:
-#
-#   prices:
-#     some-model-id: {input: 3.0, cache_read: 0.3, cache_write: 3.75, output: 15.0}
-#
-# input: input tokens that did not come from the cache.
-# cache_read: input tokens that came from the cache.
-# cache_write: input tokens that the vendor wrote into the cache.
-# output: output tokens. For Codex, they include the reasoning tokens.
+# input:          input tokens that did not come from the cache.
+# cache_read:     input tokens that came from the cache.
+# cache_write:    input tokens that the vendor wrote into the cache (short lifetime).
+# cache_write_1h: the same, with a lifetime of 1 hour (Anthropic only). Claude Code uses it.
+# output:         output tokens. They include the reasoning tokens.
 
-prices: {}
+prices:
+  # --- Anthropic. https://platform.claude.com/docs/en/about-claude/pricing
+  # The page gives display names only. These four ids are the current model ids.
+  claude-fable-5-2: {input: 8.0, cache_read: 0.20, cache_write: 10.0, cache_write_1h: 16.0, output: 40.0}
+  claude-opus-5-6: {input: 4.0, cache_read: 0.20, cache_write: 5.0, cache_write_1h: 8.0, output: 20.0}
+  claude-sonnet-5-6: {input: 2.0, cache_read: 0.10, cache_write: 2.5, cache_write_1h: 4.0, output: 10.0}
+  # Haiku 5.5 has two tiers. This row is the tier for prompts up to 100,000 tokens.
+  # Above that size the prices are 5 times higher: 0.50 / 0.05 / 0.625 / 1.0 / 2.50.
+  claude-haiku-5-5: {input: 0.10, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.20, output: 0.50}
+
+  # --- OpenAI. https://developers.openai.com/api/docs/pricing
+  # These rows are the tier for requests up to 272,000 input tokens. Above that size the
+  # input prices are 2 times higher and the output prices are 1.5 times higher.
+  # cache_write is the 30-minute price. The 12-hour price is 2 times higher. The page
+  # does not say which lifetime is the default.
+  gpt-6.3-astra: {input: 8.0, cache_read: 0.40, cache_write: 10.0, output: 40.0}
+  gpt-6.2-astra: {input: 8.0, cache_read: 0.40, cache_write: 10.0, output: 40.0}
+  gpt-6-astra: {input: 10.0, cache_read: 1.00, cache_write: 12.5, output: 50.0}
+  gpt-6.2-sol: {input: 2.0, cache_read: 0.10, cache_write: 2.5, output: 10.0}
+  gpt-6.1-sol: {input: 2.0, cache_read: 0.10, cache_write: 2.5, output: 10.0}
+  gpt-6-sol: {input: 2.0, cache_read: 0.20, cache_write: 2.5, output: 10.0}
+  gpt-6.1-terra: {input: 1.0, cache_read: 0.05, cache_write: 1.25, output: 5.0}
+  gpt-6-luna: {input: 0.10, cache_read: 0.01, cache_write: 0.125, output: 0.50}
+  gpt-5.6-sol: {input: 5.0, cache_read: 0.50, cache_write: 6.25, output: 30.0}
+  gpt-5.6-terra: {input: 2.0, cache_read: 0.20, cache_write: 2.5, output: 12.0}
+  gpt-5.6-luna: {input: 0.20, cache_read: 0.02, cache_write: 0.25, output: 1.20}
+  # The page lists no cache write price for the rows below. cache_write is the input price.
+  # A "pro" row has no cached input price. cache_read is the input price.
+  gpt-5.5: {input: 5.0, cache_read: 0.50, cache_write: 5.0, output: 30.0}
+  gpt-5.5-pro: {input: 30.0, cache_read: 30.0, cache_write: 30.0, output: 180.0}
+  gpt-5.4: {input: 2.5, cache_read: 0.25, cache_write: 2.5, output: 15.0}
+  gpt-5.4-pro: {input: 30.0, cache_read: 30.0, cache_write: 30.0, output: 180.0}
+  gpt-5.4-mini: {input: 0.75, cache_read: 0.075, cache_write: 0.75, output: 4.5}
+  gpt-5.4-nano: {input: 0.20, cache_read: 0.02, cache_write: 0.20, output: 1.25}
+  gpt-5.3-codex: {input: 1.75, cache_read: 0.175, cache_write: 1.75, output: 14.0}
+  gpt-5.2: {input: 1.75, cache_read: 0.175, cache_write: 1.75, output: 14.0}
+  gpt-5.2-pro: {input: 21.0, cache_read: 21.0, cache_write: 21.0, output: 168.0}
+  gpt-5.1: {input: 1.25, cache_read: 0.125, cache_write: 1.25, output: 10.0}
+
+  # --- Google Gemini. https://ai.google.dev/gemini-api/docs/pricing
+  # Gemini has no price for a cache write. cache_write is the input price.
+  # The page says: from 2027-01-12 a cache write of a Gemini 4 model costs 1.25 times the input price.
+  gemini-4-carbon: {input: 4.0, cache_read: 0.20, cache_write: 4.0, output: 20.0}
+  gemini-4-neon: {input: 3.0, cache_read: 0.15, cache_write: 3.0, output: 15.0}
+  gemini-4-hydrogen: {input: 1.5, cache_read: 0.075, cache_write: 1.5, output: 7.5}
+  gemini-helium: {input: 1.5, cache_read: 0.075, cache_write: 1.5, output: 7.5}
+  # These two rows are the prices through 2026. From 2027-01-01 they are 2 times higher:
+  # {input: 1.50, cache_read: 0.15, cache_write: 1.50, output: 7.50}. Change them on that date.
+  gemini-3.8-flash: {input: 0.75, cache_read: 0.075, cache_write: 0.75, output: 3.75}
+  gemini-3.6-flash: {input: 0.75, cache_read: 0.075, cache_write: 0.75, output: 3.75}
+  gemini-3.5-flash-lite: {input: 0.30, cache_read: 0.03, cache_write: 0.30, output: 2.50}
+  # This row is the tier for prompts up to 200,000 tokens. Above that size: 4.0 / 0.40 / 4.0 / 18.0.
+  gemini-3.1-pro-preview: {input: 2.0, cache_read: 0.20, cache_write: 2.0, output: 12.0}
+  gemini-3.1-flash-lite: {input: 0.25, cache_read: 0.025, cache_write: 0.25, output: 1.50}
+
+  # --- DeepSeek. https://api-docs.deepseek.com/quick_start/pricing
+  # These rows are the peak prices. The off-peak prices are half of them. The page shows
+  # the two models in a grid, and the reader got the column of each model from its position.
+  # Do a check of these two rows on the page.
+  deepseek-flash: {input: 0.30, cache_read: 0.006, cache_write: 0.30, output: 1.20}
+  deepseek-v4-pro: {input: 1.32, cache_read: 0.044, cache_write: 1.32, output: 3.96}

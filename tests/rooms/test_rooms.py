@@ -75,13 +75,21 @@ def test_create_writes_the_template_and_the_record(tmp_path: Path) -> None:
 
     assert room == paths.rooms_root / "crypto_cta_v1" / "claude-code-claude-x-high__run1"
     names = sorted(path.name for path in room.iterdir())
-    assert names == ["GOAL.md", "README_FOR_MODEL.md", "arena", "logs", "room.json", "strategy.py"]
+    assert names == [
+        ".claude", ".codex", ".gemini", "GOAL.md", "README_FOR_MODEL.md", "arena", "logs", "room.json", "strategy.py",
+    ]  # fmt: skip
+    # The settings files of the AI tools turn off the web tools.
+    claude = json.loads((room / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert {"WebFetch", "WebSearch"} <= set(claude["permissions"]["deny"])
+    assert 'web_search = "disabled"' in (room / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert "google_web_search" in (room / ".gemini" / "settings.json").read_text(encoding="utf-8")
     assert (room / "arena").stat().st_mode & 0o111  # the start script can run
 
     goal = (room / "GOAL.md").read_text(encoding="utf-8")
     assert "$" not in goal  # all the template values are there
     assert "2022-01-01 到 2024-06-30" in goal and "2024-07-01 到 2025-06-30" in goal
     assert "CTA 策略" in goal and "60 分钟" in goal
+    assert "每一段回测最多运行 20 分钟" in goal  # the time limit of the final evaluation
     # The room does not tell the model where the out-of-sample data is, or when it starts and ends.
     for text in (goal, (room / "README_FOR_MODEL.md").read_text(encoding="utf-8")):
         assert "sealed" not in text and "2026" not in text and "2025-07" not in text
@@ -211,7 +219,7 @@ def test_freeze_scans_the_room_and_the_session_logs(tmp_path: Path) -> None:
     ]
     assert (result / "session_log" / "01_session.jsonl").is_file()
     assert run["telemetry"]["status"] == "ok"
-    assert run["telemetry"]["tokens"] == {"input": 10, "cache_read": 0, "cache_write": 0, "output": 5}
+    assert run["telemetry"]["tokens"] == {"input": 10, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 5}
 
 
 def test_freeze_reports_a_session_that_did_not_work_in_the_room(tmp_path: Path) -> None:
@@ -304,3 +312,23 @@ def test_a_failed_freeze_leaves_nothing_and_a_new_freeze_is_possible(
     assert not result.exists()
 
     assert read_run(freeze_room(paths, room, now=minutes(31)))["final_strategy"] == "strategy.py"
+
+
+def test_tool_settings_are_not_a_hit_but_a_change_to_them_is(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = new_room(paths)
+    start_room(paths, room, now=T0)
+    # The settings files name the web tools. As the platform wrote them, they are not a hit.
+    assert read_run(freeze_room(paths, room, now=minutes(10)))["labels"] == []
+
+    second = new_room(paths, run=2)
+    start_room(paths, second, now=T0)
+    (second / ".claude" / "settings.json").write_text("{}", encoding="utf-8")  # the web tools are back
+    (second / ".gemini" / "settings.json").unlink()
+    run = read_run(freeze_room(paths, second, now=minutes(10)))
+
+    assert run["labels"] == [labels.OUT_OF_LIMITS]
+    assert sorted((hit["source"], hit["rule"]) for hit in run["scan_hits"]) == [
+        (".claude/settings.json", "tool settings changed"),
+        (".gemini/settings.json", "tool settings changed"),
+    ]
