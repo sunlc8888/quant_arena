@@ -42,4 +42,9 @@ def load_paths(config_file: Path | None = None) -> Paths:
     missing = [name for name in names if name not in raw]
     if missing:
         raise KeyError(f"{path} has no value for: {', '.join(missing)}")
-    return Paths(**{name: Path(raw[name]).expanduser().resolve() for name in names})
+    roots = {name: Path(str(raw[name])).expanduser() for name in names}
+    # A command can change its work directory. Thus a relative root is not a fixed place.
+    relative = [name for name, root in roots.items() if not root.is_absolute()]
+    if relative:
+        raise ValueError(f"{path}: these roots must be absolute paths or start with ~: {', '.join(relative)}")
+    return Paths(**{name: root.resolve() for name, root in roots.items()})

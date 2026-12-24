@@ -36,17 +36,27 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
     deviation = float(returns.std(ddof=1)) if days > 1 else 0.0
     sharpe = mean / deviation * math.sqrt(DAYS_PER_YEAR) if deviation > 1e-12 else math.nan
     downside = math.sqrt(float(np.mean(np.minimum(returns, 0.0) ** 2)))
-    sortino = mean / downside * math.sqrt(DAYS_PER_YEAR) if downside > 1e-12 else math.nan
+    # A run with a profit and without one day of loss has no downside. Its ratio has no upper limit.
+    if downside > 1e-12:
+        sortino = mean / downside * math.sqrt(DAYS_PER_YEAR)
+    else:
+        sortino = math.inf if mean > 1e-12 else math.nan
 
     total_return = float(equity[-1] / equity[0] - 1.0)
     annual_return = float((equity[-1] / equity[0]) ** (1.0 / years) - 1.0) if equity[-1] > 0 else -1.0
     peak = np.maximum.accumulate(equity)
     max_drawdown = float((equity / peak - 1.0).min())
-    calmar = annual_return / abs(max_drawdown) if max_drawdown < -1e-12 else math.nan
+    if max_drawdown < -1e-12:
+        calmar = annual_return / abs(max_drawdown)
+    else:
+        calmar = math.inf if annual_return > 1e-12 else math.nan
 
     gains = float(pnl[pnl > 0].sum())
     losses = float(-pnl[pnl < 0].sum())
-    profit_factor = gains / losses if losses > 1e-12 else math.nan
+    if losses > 1e-12:
+        profit_factor = gains / losses
+    else:
+        profit_factor = math.inf if gains > 1e-12 else math.nan
 
     # One month value for each calendar month. A day belongs to the month in which it starts.
     months = output.equity["ts"].dt.strftime("%Y-%m").to_numpy()[:-1]
@@ -55,11 +65,20 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
         month_pnl[month] = month_pnl.get(month, 0.0) + float(value)
     profitable_months = float(np.mean([value > 0 for value in month_pnl.values()]))
 
-    # Positions at the end of each day. The first mark is the start, where the account is flat.
-    marks = len(equity)
-    weights = output.positions["weight"].to_numpy(dtype="float64").reshape(marks, -1)[1:]
-    net = weights.sum(axis=1)
-    gross = np.abs(weights).sum(axis=1)
+    # The engine gives the exposure as an average over all the base bars of the segment.
+    # A table without these values (a table that a test made) uses the positions at the
+    # end of each day. The first mark is the start, where the account is flat.
+    if output.stats.get("exposure_bars"):
+        net_exposure = float(output.stats["net_exposure"])
+        gross_exposure = float(output.stats["gross_exposure"])
+        time_in_market = float(output.stats["time_in_market"])
+    else:
+        marks = len(equity)
+        weights = output.positions["weight"].to_numpy(dtype="float64").reshape(marks, -1)[1:]
+        gross = np.abs(weights).sum(axis=1)
+        net_exposure = float(np.abs(weights.sum(axis=1)).mean())
+        gross_exposure = float(gross.mean())
+        time_in_market = float((gross > 1e-9).mean())
 
     traded = float(output.fills["value"].sum())
     turnover = traded / float(equity.mean()) / years if equity.mean() > 0 else math.nan
@@ -87,9 +106,9 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
         "turnover": turnover,
         "profit_per_turnover_bps": float(profit_per_turnover),
         "trades": float(len(output.fills)),
-        "net_exposure": float(np.abs(net).mean()),
-        "gross_exposure": float(gross.mean()),
-        "time_in_market": float((gross > 1e-9).mean()),
+        "net_exposure": net_exposure,
+        "gross_exposure": gross_exposure,
+        "time_in_market": time_in_market,
         "beta": beta,
         "alpha": alpha,
         "r_squared": r_squared,
@@ -111,6 +130,12 @@ def development_objective(sharpe_train: float, sharpe_valid: float) -> float:
     return valid - 0.5 * max(0.0, train - valid)
 
 
-def to_json(metrics: dict[str, float]) -> dict[str, float | None]:
-    """Replace the values that JSON cannot contain (NaN, infinity) with null."""
-    return {name: (value if math.isfinite(value) else None) for name, value in metrics.items()}
+def to_json(metrics: dict[str, float]) -> dict[str, float | str | None]:
+    """Replace the values that JSON cannot contain: NaN becomes null, infinity becomes the text "inf"."""
+
+    def clean(value: float) -> float | str | None:
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return value if math.isfinite(value) else None
+
+    return {name: clean(value) for name, value in metrics.items()}

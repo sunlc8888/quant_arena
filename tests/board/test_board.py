@@ -14,6 +14,7 @@ from arena.board_data import challenges_with_results
 from arena.board_data import equity_curves
 from arena.board_data import load_runs
 from arena.board_data import participant_table
+from arena.board_data import read_text
 from arena.board_data import runs_table
 from arena.config import REPO_ROOT
 from arena.config import Paths
@@ -131,3 +132,48 @@ def test_page_starts_and_shows_each_view(results: Paths, tmp_path: Path, monkeyp
         assert page.subheader[0].value == view
     # In the detail view, the text of the contestant model is plain text.
     assert any("<b>设计</b> # 不是标题" in element.value for element in page.text)
+
+
+def test_a_damaged_result_does_not_stop_the_page(results: Paths) -> None:
+    broken = results.results_root / "crypto_cta_v1" / "broken__run1"
+    broken.mkdir()
+    (broken / "run.json").write_text("{not json", encoding="utf-8")
+    (results.results_root / "crypto_cta_v1" / "tool-m1-high__run1" / "metrics.json").write_text("{not json", encoding="utf-8")
+
+    runs = {run["name"]: run for run in load_runs(results, "crypto_cta_v1")}
+    assert "broken__run1" not in runs
+    assert runs["tool-m1-high__run1"]["metrics"] is None
+    assert len(runs) == 5
+
+
+def test_the_page_does_not_show_the_target_of_a_link(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("a file of this machine", encoding="utf-8")
+    room = tmp_path / "result" / "room"
+    room.mkdir(parents=True)
+    (room / "design.md").symlink_to(outside)
+    (room / "notes.md").write_text("hello", encoding="utf-8")
+
+    assert read_text(str(tmp_path / "result"), "design.md") is None
+    assert read_text(str(tmp_path / "result"), "notes.md") == "hello"
+
+
+def test_the_table_has_the_backtest_time_and_reads_infinity(results: Paths) -> None:
+    runs = load_runs(results, "crypto_cta_v1")
+    runs[0]["backtest_seconds"] = 150
+    runs[0]["metrics"]["segments"]["test"]["sharpe"] = "inf"  # the result files write infinity as a text
+    table = runs_table(runs).set_index("name")
+
+    first = runs[0]["name"]
+    assert table.loc[first, "backtest_min"] == 2.5
+    assert table.loc[first, "test_sharpe"] == math.inf
+    assert math.isnan(table.loc[runs[1]["name"], "backtest_min"])  # an older result without this value
+
+
+def test_a_curve_that_starts_at_zero_is_not_drawn(results: Paths) -> None:
+    directory = results.results_root / "crypto_cta_v1" / "tool-m1-high__run1"
+    times = pd.date_range("2026-01-01", periods=2, freq="D", tz="UTC")
+    pd.DataFrame({"ts": times, "equity": [0.0, 10.0]}).to_parquet(directory / "segments" / "test" / "equity.parquet", index=False)
+
+    curves = equity_curves({"a": str(directory), "b": str(directory.parent / "tool-m1-high__run2")}, "test")
+    assert sorted(curves["run"].unique()) == ["b"]

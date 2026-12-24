@@ -80,6 +80,9 @@ class WeightBridge(Strategy):
         self._row0 = int(np.searchsorted(base.ts_ns, start_ns))
         if self._row0 >= len(base.ts_ns) or base.ts_ns[self._row0] != start_ns:
             raise ValueError("The market data has no bar that closes at the start of the segment.")
+        end_row = self._row0 + (end_ns - start_ns) // self._bar_ns
+        if end_row >= len(base.ts_ns) or base.ts_ns[end_row] != end_ns:
+            raise ValueError("The market data has no bar that closes at the end of the segment.")
         self._close = base.values["close"]
         self._gap = base.is_gap
         self._funding_row = {
@@ -108,6 +111,11 @@ class WeightBridge(Strategy):
         self.long_profit = 0.0
         self.short_profit = 0.0
         self._last_close: np.ndarray | None = None
+        # Exposure of the position that the account held through each base bar of the segment.
+        self.exposure_bars = 0
+        self.active_bars = 0
+        self.net_exposure_sum = 0.0  # sum of |net weight|
+        self.gross_exposure_sum = 0.0  # sum of the gross weight
         self.busted_at: int | None = None
         self.error: tuple[Exception, str] | None = None
 
@@ -124,10 +132,24 @@ class WeightBridge(Strategy):
             self.short_profit += float(profit[self._qty < 0].sum())
         self._last_close = close
 
-    def finish(self) -> None:
+    def _add_exposure(self, close: np.ndarray, equity: float) -> None:
+        """Add the position that the account held through the bar that just closed to the exposure records.
+
+        A sample for each base bar gives the true time in the market. One sample for each
+        day at 00:00 does not: it cannot see a position that opens and closes in the day.
+        """
+        weights = self._qty * close / equity
+        gross = float(np.abs(weights).sum())
+        self.exposure_bars += 1
+        self.active_bars += int(gross > 1e-9)
+        self.net_exposure_sum += abs(float(weights.sum()))
+        self.gross_exposure_sum += gross
+
+    def finish(self, final_equity: float) -> None:
         """Complete the records for the last instant of the segment.
 
         The engine does the last bar and the last settlement, but no timer event comes then.
+        ``final_equity`` is the equity of the engine after that bar.
         """
         if self.busted_at is not None:
             return
@@ -137,6 +159,11 @@ class WeightBridge(Strategy):
         if funding_row is not None:
             rates = np.nan_to_num(self._data.funding_rates[funding_row])
             self.funding_cost += float(np.dot(self._qty * close, rates))
+        if final_equity <= 0.0:
+            # The equity went to zero in the last bar. No timer event came to record that.
+            self.busted_at = self._end_ns
+        else:
+            self._add_exposure(close, final_equity)
 
     def on_start(self) -> None:
         # The first event is at start + 1 ns. Then one event comes for each bar.
@@ -172,14 +199,19 @@ class WeightBridge(Strategy):
             rates = np.nan_to_num(self._data.funding_rates[funding_row])
             self.funding_cost += float(np.dot(self._qty * close, rates))
 
+        busted = equity <= 0.0
         if (now_ns - self._start_ns) % NANOS_PER_DAY == 0:
             self.day_ts.append(now_ns)
             self.day_equity.append(equity)
-            self.day_qty.append(self._qty.copy())
+            # After the equity is zero or less, the platform closes all the positions.
+            self.day_qty.append(np.zeros_like(self._qty) if busted else self._qty.copy())
 
-        if equity <= 0.0:
+        if busted:
             self._stop_after_bust(now_ns)
             return
+        if now_ns > self._start_ns:
+            # The position before the rebalance of this bar is the position of the bar that closed.
+            self._add_exposure(close, equity)
         if now_ns % self._interval_ns == 0:
             self._rebalance(now_ns, row, close, equity)
 

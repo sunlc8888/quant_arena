@@ -75,19 +75,48 @@ def _resolve_challenge(name: str | None, room: Path) -> str:
     raise SystemExit("No challenge. Give --challenge, or run the command in a room.")
 
 
-def _time_gate(room: Path) -> tuple[bool, float | None]:
+def _room_challenge(given: str | None, room: Path) -> str | None:
+    """Return the challenge id of a room from the record of the platform.
+
+    After an error, the function shows a message and returns None. In a room, the
+    command line cannot select a different challenge file.
+    """
+    from arena.config import load_paths
+    from arena.rooms.rooms import RoomError
+    from arena.rooms.rooms import load_record
+
+    if given:
+        _log("ERROR: --challenge is not available in a room. A room has one challenge.")
+        return None
+    try:
+        return load_record(load_paths(), room)["challenge"]
+    except RoomError as error:
+        _log(f"ERROR: {error}")
+        return None
+
+
+def _time_gate(room: Path, in_room: bool = False) -> tuple[bool, float | None]:
     """Show the time that is left for a room. Return (the command can run, seconds left).
 
-    A directory without room.json is not a room. Such a directory has no time limit.
+    ``in_room`` is True if the start script of a room started the command. Then the time
+    limit always applies, and it comes from the record of the platform. The first such
+    command starts the time of the room. If not, a directory without room.json is not a
+    room, and it has no time limit.
     """
-    if not (room / "room.json").is_file():
+    if not in_room and not (room / "room.json").is_file():
         return True, None
     from arena.config import load_paths
     from arena.rooms.rooms import RoomError
+    from arena.rooms.rooms import load_record
     from arena.rooms.rooms import seconds_left
+    from arena.rooms.rooms import start_room
 
+    paths = load_paths()
     try:
-        left = seconds_left(load_paths(), room)
+        if in_room and not load_record(paths, room)["started_utc"]:
+            start_room(paths, room, allow_changes=True, automatic=True)
+            _log("The time of this room starts now.")
+        left = seconds_left(paths, room)
     except RoomError as error:
         _log(f"ERROR: {error}")
         return False, None
@@ -102,31 +131,77 @@ def _time_gate(room: Path) -> tuple[bool, float | None]:
 def _room_create(args: argparse.Namespace) -> int:
     from arena.challenge import load_challenge
     from arena.config import load_paths
-    from arena.rooms.rooms import START_PROMPT
+    from arena.contestants import Contestant
+    from arena.contestants import load_contestants
     from arena.rooms.rooms import RoomError
     from arena.rooms.rooms import create_room
+    from arena.rooms.rooms import prompt_path
+    from arena.rooms.rooms import start_prompt
 
+    if args.run < 0:
+        _log("ERROR: the run number cannot be less than 0.")
+        return 2
     challenge = load_challenge(args.challenge)
-    try:
-        room = create_room(
-            challenge,
-            load_paths(),
-            tool=args.tool,
-            model=args.model,
-            effort=args.effort,
-            run=args.run,
-            offline=args.offline == "yes",
-        )
-    except RoomError as error:
-        _log(f"ERROR: {error}")
+    paths = load_paths()
+
+    # One room for a contestant of models.yaml, for all of them, or for a tool and a model by hand.
+    if args.all or args.contestant:
+        known = load_contestants()
+        names = list(known) if args.all else [args.contestant]
+        unknown = [name for name in names if name not in known]
+        if unknown or not names:
+            _log(f"ERROR: models.yaml has no contestant with the name {', '.join(unknown) or '(none)'}.")
+            _log(f"       The contestants are: {', '.join(known) or '(none)'}")
+            return 2
+        selected = [known[name] for name in names]
+    elif args.tool and args.model:
+        selected = [Contestant(name="", tool=args.tool, model=args.model, effort=args.effort)]
+    else:
+        _log("ERROR: give --contestant, --all, or --tool and --model.")
+        return 2
+
+    rooms, failed = [], 0
+    for contestant in selected:
+        try:
+            rooms.append(
+                create_room(
+                    challenge,
+                    paths,
+                    tool=contestant.tool,
+                    model=contestant.model,
+                    effort=contestant.effort,
+                    run=args.run,
+                    offline=args.offline == "yes",
+                    contestant=contestant.name or None,
+                    model_id=contestant.model_id,
+                ),
+            )
+        except RoomError as error:
+            _log(f"ERROR: {error}")
+            failed += 1
+    if len(selected) > 1:
+        _log(f"Created {len(rooms)} room(s) for {challenge.id}, run {args.run}:")
+        for room in rooms:
+            _log(f"  {room.name}")
+        if rooms:
+            _log(f"\nThe start prompt of each room is in: {prompt_path(paths, rooms[0]).parent}/<room>.prompt.txt")
+            _log("Select the model and the effort level of the room in the AI tool, then paste the prompt of that room.")
+        return 1 if failed else 0
+    if failed:
         return 1
+    room = rooms[0]
     _log(f"Room: {room}")
+    if selected[0].name:
+        _log(f"Select in the AI tool: {selected[0].tool}, model {selected[0].model}, effort {selected[0].effort or '(none)'}")
     _log("\nNext steps:")
-    _log("  1. Open this directory in the AI tool. Set the tool to work without approvals and without network.")
-    _log(f"  2. Run: arena room start {room.name}")
-    _log("  3. Paste this start prompt into the AI tool:\n")
-    _log(START_PROMPT.read_text(encoding="utf-8").strip())
-    _log(f"\n  4. After the AI tool stops, run: arena room freeze {room.name}")
+    _log("  1. Make a new session of the AI tool with this directory as its work directory.")
+    _log("     Set the tool to work without approvals and without network.")
+    _log("  2. Paste this start prompt into the AI tool. It names the directory of this room:\n")
+    _log(start_prompt(room))
+    _log(f"\n     The same text is in this file: {prompt_path(paths, room)}")
+    _log("\n     The first platform command of the session starts the time of the room.")
+    _log(f"  3. See the deadline with: arena room status {room.name}")
+    _log(f"  4. At the deadline, or after the AI tool stops, run: arena room freeze {room.name}")
     return 0
 
 
@@ -138,10 +213,12 @@ def _room_start(args: argparse.Namespace) -> int:
 
     paths = load_paths()
     try:
-        record = start_room(paths, find_room(paths, args.room))
+        record = start_room(paths, find_room(paths, args.room), allow_changes=args.allow_changes)
     except RoomError as error:
         _log(f"ERROR: {error}")
         return 1
+    for change in record.get("changes_before_start") or []:
+        _log(f"WARNING: the room was not in its initial state: {change}")
     _log(f"Started: {record['started_utc']}")
     _log(f"Deadline: {record['deadline_utc']} ({record['budget_minutes']} minutes)")
     return 0
@@ -150,8 +227,12 @@ def _room_start(args: argparse.Namespace) -> int:
 def _room_status(args: argparse.Namespace) -> int:
     from arena.config import load_paths
     from arena.rooms.rooms import RoomError
+    from arena.rooms.rooms import backtest_logs
     from arena.rooms.rooms import find_room
     from arena.rooms.rooms import load_record
+    from arena.rooms.rooms import logs_mirror
+    from arena.rooms.rooms import prompt_path
+    from arena.rooms.rooms import seconds_left
 
     paths = load_paths()
     try:
@@ -162,9 +243,23 @@ def _room_status(args: argparse.Namespace) -> int:
         return 1
     for key in ("challenge", "name", "tool", "model", "effort", "run", "offline_declared", "started_utc", "deadline_utc"):
         _log(f"{key}: {record[key]}")
-    _log(f"backtests: {len(list((room / 'logs').glob('backtest_*.json')))}")
     if record["started_utc"]:
-        _time_gate(room)
+        _log(f"started by: {record.get('started_by', 'operator')}")
+    for change in record.get("changes_before_start") or []:
+        _log(f"WARNING: the room was not in its initial state at the start: {change}")
+    _log(f"directory: {room}")
+    if prompt_path(paths, room).is_file():
+        _log(f"start prompt: {prompt_path(paths, room)}")
+    if record["_copy_changed"]:
+        _log("WARNING: room.json in the room is not the same as the record of the platform.")
+    mirror = logs_mirror(paths, room)
+    _log(f"backtests: {len(backtest_logs(mirror if mirror.is_dir() else room / 'logs'))}")
+    if record["started_utc"]:
+        left = seconds_left(paths, room)
+        if left > 0:
+            _log(f"time left: {int(left // 60)} min {int(left % 60)} s")
+        else:
+            _log(f"time left: none. The time budget ended {int(-left // 60)} min ago.")
     return 0
 
 
@@ -260,28 +355,45 @@ def _print_segments(segments: dict[str, dict[str, float]]) -> None:
         _log(f"{name:<7}  " + "  ".join(cells))
 
 
-def _write_backtest_log(room: Path, source: bytes | None, record: dict) -> Path:
+def _write_backtest_log(room: Path, source: bytes | None, record: dict, mirror: Path | None = None) -> Path:
     """Write the record of one backtest command and a snapshot of the strategy text.
 
     ``source`` is the text that the command ran, not the file as it is at the end.
+    ``mirror`` is the directory of the platform for the records of a room. It is not in
+    the room. If it is given, it gets the record first, and ``logs/`` in the room gets a
+    copy. The freeze step uses the records of the platform.
     """
+    from arena.rooms.rooms import backtest_logs
+
     logs = room / "logs"
-    logs.mkdir(exist_ok=True)
-    number = 1 + max((int(path.stem.split("_")[1]) for path in logs.glob("backtest_*.json")), default=0)
+    home = mirror or logs
+    home.mkdir(parents=True, exist_ok=True)
+    number = 1 + max((number for number, _ in backtest_logs(home)), default=0)
     if source is not None:
         record = {**record, "strategy_sha256": hashlib.sha256(source).hexdigest()}
     while True:
-        path = logs / f"backtest_{number:04d}.json"
+        name = f"backtest_{number:04d}.json"
+        text = json.dumps({"number": number, **record}, indent=2) + "\n"
         try:
             # Exclusive creation: two commands at the same time cannot get the same number.
-            with path.open("x", encoding="utf-8") as handle:
-                handle.write(json.dumps({"number": number, **record}, indent=2) + "\n")
+            with (home / name).open("x", encoding="utf-8") as handle:
+                handle.write(text)
             break
         except FileExistsError:
             number += 1
     if source is not None:
-        (logs / f"strategy_{number:04d}.py").write_bytes(source)
-    return path
+        (home / f"strategy_{number:04d}.py").write_bytes(source)
+    if mirror is not None and not logs.is_symlink():
+        # A link in the place of logs/ would send the copy to a directory out of the room.
+        try:
+            logs.mkdir(exist_ok=True)
+            (logs / name).write_text(text, encoding="utf-8")
+            if source is not None:
+                (logs / f"strategy_{number:04d}.py").write_bytes(source)
+        except OSError:
+            # logs/ in the room is damaged. The record of the platform is complete.
+            pass
+    return logs / name
 
 
 def _backtest(args: argparse.Namespace) -> int:
@@ -295,10 +407,14 @@ def _backtest(args: argparse.Namespace) -> int:
     from arena.judge.metrics import development_objective
     from arena.judge.metrics import to_json
 
+    from arena.rooms.rooms import logs_mirror
+
     strategy = Path(args.strategy).resolve()
     room = strategy.parent
     no_log = args.no_log
-    if os.environ.get("ARENA_ROOM"):
+    mirror = None
+    in_room = bool(os.environ.get("ARENA_ROOM"))
+    if in_room:
         # In a room, the time limit and the records always belong to the room. A strategy
         # file in a different directory cannot get a backtest without them.
         room = Path(os.environ["ARENA_ROOM"]).resolve()
@@ -306,12 +422,19 @@ def _backtest(args: argparse.Namespace) -> int:
         if not strategy.is_relative_to(room):
             _log("ERROR: the strategy file must be in the room.")
             return 2
-    challenge = load_challenge(_resolve_challenge(args.challenge, room))
+        # The challenge comes from the record of the platform, not from a file in the room.
+        challenge_id = _room_challenge(args.challenge, room)
+        if challenge_id is None:
+            return 2
+        mirror = logs_mirror(load_paths(), room)
+    else:
+        challenge_id = _resolve_challenge(args.challenge, room)
+    challenge = load_challenge(challenge_id)
     paths = load_paths()
     periods = ["train", "valid"] if args.period == "dev" else [args.period]
     # Read the file one time. All the segments and the snapshot use this same text.
     source = strategy.read_bytes() if strategy.is_file() else None
-    can_run, left = _time_gate(room)
+    can_run, left = _time_gate(room, in_room)
     if not can_run:
         return 3
     started = time.perf_counter()
@@ -337,7 +460,7 @@ def _backtest(args: argparse.Namespace) -> int:
         _log(f"The backtest failed.\n{error}")
         record.update(ok=False, error=str(error), elapsed_seconds=round(time.perf_counter() - started, 2))
         if not no_log:
-            _log(f"Log: {_write_backtest_log(room, source, record).relative_to(room)}")
+            _log(f"Log: {_write_backtest_log(room, source, record, mirror).relative_to(room)}")
         return 2
 
     _log(f"Backtest of {strategy.name} on {challenge.id} ({declared})\n")
@@ -376,7 +499,7 @@ def _backtest(args: argparse.Namespace) -> int:
     )
     _log(f"\nElapsed: {elapsed} s")
     if not no_log:
-        _log(f"Log: {_write_backtest_log(room, source, record).relative_to(room)}")
+        _log(f"Log: {_write_backtest_log(room, source, record, mirror).relative_to(room)}")
     return 0
 
 
@@ -385,9 +508,13 @@ def _check(args: argparse.Namespace) -> int:
     from arena.config import load_paths
     from arena.judge.check import run_checks
 
+    in_room = bool(os.environ.get("ARENA_ROOM"))
     room = Path(os.environ.get("ARENA_ROOM") or args.room).resolve()
-    challenge = load_challenge(_resolve_challenge(args.challenge, room))
-    can_run, _ = _time_gate(room)
+    challenge_id = _room_challenge(args.challenge, room) if in_room else _resolve_challenge(args.challenge, room)
+    if challenge_id is None:
+        return 2
+    challenge = load_challenge(challenge_id)
+    can_run, _ = _time_gate(room, in_room)
     if not can_run:
         _log("The check continues without the backtest.\n")
     findings = run_checks(challenge, load_paths(), room, with_backtest=can_run and not args.no_backtest)
@@ -422,14 +549,20 @@ def build_parser() -> argparse.ArgumentParser:
     room_commands = room.add_subparsers(dest="room_command", required=True)
     create = room_commands.add_parser("create", help="Create a room for one run of one contestant model.")
     create.add_argument("challenge", help="The challenge id.")
-    create.add_argument("--tool", required=True, help="The AI tool, for example claude-code.")
-    create.add_argument("--model", required=True, help="The model id that the tool uses.")
+    create.add_argument("--contestant", help="The name of a contestant model in models.yaml.")
+    create.add_argument("--all", action="store_true", help="Create one room for each contestant model in models.yaml.")
+    create.add_argument("--tool", help="Without --contestant: the AI tool, for example claude-code.")
+    create.add_argument("--model", help="Without --contestant: the model that the tool uses.")
     create.add_argument("--effort", default="", help="The reasoning effort level, if the tool has one.")
-    create.add_argument("--run", type=int, required=True, help="The run number: 1, 2, ...")
+    create.add_argument("--run", type=int, required=True, help="The run number: 1, 2, ... Use 0 for a trial run.")
     create.add_argument("--offline", choices=("yes", "no"), default="yes", help="Your declaration: the tool has no network.")
     create.set_defaults(handler=_room_create)
-    start = room_commands.add_parser("start", help="Record the start time. The time budget starts now.")
+    start = room_commands.add_parser(
+        "start",
+        help="Start the time budget by hand. Without this command, the first platform command of the room starts it.",
+    )
     start.add_argument("room", help="The room name or path.")
+    start.add_argument("--allow-changes", action="store_true", help="Start also if the room is not in its initial state.")
     start.set_defaults(handler=_room_start)
     status = room_commands.add_parser("status", help="Show the record and the time that is left.")
     status.add_argument("room", help="The room name or path.")

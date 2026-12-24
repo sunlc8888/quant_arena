@@ -148,3 +148,18 @@ def test_read_funding_rounds_the_time_to_the_settlement(tmp_path: object) -> Non
     assert frame["settle_ns"].tolist() == [1_704_096_000_000 * 1_000_000, 1_704_110_400_000 * 1_000_000]
     assert frame["rate_text"].tolist() == ["0.00010000", "-0.00025000"]
     assert frame["interval_hours"].tolist() == [8, 4]
+
+
+def test_the_funding_file_of_the_boundary_is_in_the_two_groups() -> None:
+    hashes = {
+        "binance_um/klines/15m/BTCUSDT/BTCUSDT-15m-2025-06.zip": "a",
+        "binance_um/klines/15m/BTCUSDT/BTCUSDT-15m-2025-07.zip": "b",
+        "binance_um/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-06.zip": "c",
+        # The settlement at 2025-07-01 00:00 is in this file, and it is development data.
+        "binance_um/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-07.zip": "d",
+        "binance_um/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-08.zip": "e",
+    }
+    dev, sealed = split_raw_hashes(hashes, day_ns(date(2025, 7, 1)))
+
+    assert sorted(dev.values()) == ["a", "c", "d"]
+    assert sorted(sealed.values()) == ["b", "d", "e"]

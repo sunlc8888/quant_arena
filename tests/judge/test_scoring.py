@@ -144,3 +144,24 @@ def test_deflated_sharpe_goes_down_with_more_trials() -> None:
     wide = deflated_sharpe(returns, trials=10, trial_sharpes=[-3.0, 0.0, 3.0, 6.0])
     assert wide < ten
     assert math.isnan(deflated_sharpe(np.zeros(100), trials=5))
+
+
+def test_a_ratio_without_a_limit_gets_the_full_points() -> None:
+    assert norm(math.inf, 0.0, 4.0) == 1.0
+    assert norm(-math.inf, 0.0, 4.0) == 0.0
+
+    result = score("cta", metrics(sortino=math.inf, calmar=math.inf, profit_factor=math.inf), valid_sharpe=1.0)
+    assert (result["items"]["calmar"], result["items"]["sortino"], result["items"]["purity"]) == (15.0, 8.0, 10.0)
+
+
+def test_missing_deliverables_have_a_place_in_the_sequence() -> None:
+    found = {labels.OUT_OF_LIMITS, labels.MISSING_DELIVERABLES, labels.LOW_ACTIVITY}
+    assert labels.finish(found) == [labels.LOW_ACTIVITY, labels.MISSING_DELIVERABLES, labels.OUT_OF_LIMITS]
+
+
+def test_deflated_sharpe_with_trials_that_are_all_the_same() -> None:
+    returns = np.array([0.02, -0.01, 0.015, -0.005, 0.01] * 40)
+    # The trials have no variance. The correction must still go down with more trials.
+    one = deflated_sharpe(returns, 1, [1.5])
+    many = deflated_sharpe(returns, 50, [1.5] * 50)
+    assert many < one

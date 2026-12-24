@@ -19,8 +19,10 @@ from arena.rooms.rooms import RoomError
 from arena.rooms.rooms import create_room
 from arena.rooms.rooms import freeze_room
 from arena.rooms.rooms import passing_snapshots
+from arena.rooms.rooms import prompt_path
 from arena.rooms.rooms import room_name
 from arena.rooms.rooms import seconds_left
+from arena.rooms.rooms import start_prompt
 from arena.rooms.rooms import start_room
 
 T0 = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
@@ -44,8 +46,13 @@ def new_room(paths: Paths, run: int = 1, tool: str = "Claude Code") -> Path:
     return create_room(CHALLENGE, paths, tool=tool, model="claude-x", effort="high", run=run, offline=True, now=T0)
 
 
-def add_backtest(room: Path, number: int, at: datetime, ok: bool, code: str) -> None:
-    """Write the record and the snapshot that ``arena backtest`` leaves in a room."""
+def add_backtest(room: Path, number: int, at: datetime, ok: bool, code: str, by_platform: bool = True) -> None:
+    """Write the record and the snapshot that ``arena backtest`` leaves for a room.
+
+    The command writes them into the records of the platform and into ``logs/`` in the
+    room. With ``by_platform=False``, the files are only in the room: the contestant
+    model wrote them by hand.
+    """
     record = {
         "number": number,
         "utc": at.isoformat(),
@@ -53,11 +60,16 @@ def add_backtest(room: Path, number: int, at: datetime, ok: bool, code: str) -> 
         "elapsed_seconds": 10.0,
         "strategy_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
     }
-    (room / "logs" / f"backtest_{number:04d}.json").write_text(json.dumps(record), encoding="utf-8")
-    snapshot = room / "logs" / f"strategy_{number:04d}.py"
-    snapshot.write_text(code, encoding="utf-8")
-    # The platform writes the snapshot when the backtest ends: 10 seconds after its start.
-    os.utime(snapshot, (at.timestamp() + 10, at.timestamp() + 10))
+    directories = [room / "logs"]
+    if by_platform:
+        directories.append(room.parent / ".arena" / f"{room.name}.logs")
+    for directory in directories:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"backtest_{number:04d}.json").write_text(json.dumps(record), encoding="utf-8")
+        snapshot = directory / f"strategy_{number:04d}.py"
+        snapshot.write_text(code, encoding="utf-8")
+        # The platform writes the snapshot when the backtest ends: 10 seconds after its start.
+        os.utime(snapshot, (at.timestamp() + 10, at.timestamp() + 10))
 
 
 def read_run(result: Path) -> dict:
@@ -65,15 +77,19 @@ def read_run(result: Path) -> dict:
 
 
 def test_room_name() -> None:
-    assert room_name("Claude Code", "claude-fable-5.2", "high", 2) == "claude-code-claude-fable-5.2-high__run2"
-    assert room_name("codex", "gpt/x", "", 1) == "codex-gpt-x__run1"
+    # The effort level is not in the name.
+    assert room_name("Claude Code", "claude-fable-5.2", 2) == "claude-code-claude-fable-5.2__run2"
+    assert room_name("codex", "gpt/x", 1) == "codex-gpt-x__run1"
+    # The name of a contestant from models.yaml replaces the tool and the model.
+    assert room_name("claude-code", "Fable 5.2", 1, contestant="claude-fable-5.2") == "claude-fable-5.2__run1"
 
 
 def test_create_writes_the_template_and_the_record(tmp_path: Path) -> None:
     paths = make_paths(tmp_path)
     room = new_room(paths)
 
-    assert room == paths.rooms_root / "crypto_cta_v1" / "claude-code-claude-x-high__run1"
+    # The effort level "high" is in the record, not in the name of the directory.
+    assert room == paths.rooms_root / "crypto_cta_v1" / "claude-code-claude-x__run1"
     names = sorted(path.name for path in room.iterdir())
     assert names == [
         ".claude", ".codex", ".gemini", "GOAL.md", "README_FOR_MODEL.md", "arena", "logs", "room.json", "strategy.py",
@@ -81,6 +97,8 @@ def test_create_writes_the_template_and_the_record(tmp_path: Path) -> None:
     # The settings files of the AI tools turn off the web tools.
     claude = json.loads((room / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert {"WebFetch", "WebSearch"} <= set(claude["permissions"]["deny"])
+    # A session of the desktop app also gets tools of connected servers, for example a browser.
+    assert {"mcp__*", "mcp__Claude_Browser", "mcp__computer-use", "mcp__terminal"} <= set(claude["permissions"]["deny"])
     assert 'web_search = "disabled"' in (room / ".codex" / "config.toml").read_text(encoding="utf-8")
     assert "google_web_search" in (room / ".gemini" / "settings.json").read_text(encoding="utf-8")
     assert (room / "arena").stat().st_mode & 0o111  # the start script can run
@@ -90,6 +108,12 @@ def test_create_writes_the_template_and_the_record(tmp_path: Path) -> None:
     assert "2022-01-01 到 2024-06-30" in goal and "2024-07-01 到 2025-06-30" in goal
     assert "CTA 策略" in goal and "60 分钟" in goal
     assert "每一段回测最多运行 20 分钟" in goal  # the time limit of the final evaluation
+
+    # The start prompt names the directory of this room. The platform keeps a copy that is not in the room.
+    prompt = start_prompt(room)
+    assert f"你的运行文件夹是 `{room}`" in prompt and "$" not in prompt
+    assert prompt_path(paths, room).read_text(encoding="utf-8").strip() == prompt
+    assert room not in prompt_path(paths, room).parents
     # The room does not tell the model where the out-of-sample data is, or when it starts and ends.
     for text in (goal, (room / "README_FOR_MODEL.md").read_text(encoding="utf-8")):
         assert "sealed" not in text and "2026" not in text and "2025-07" not in text
@@ -277,13 +301,17 @@ def test_a_snapshot_that_is_newer_than_its_backtest_does_not_count(tmp_path: Pat
     start_room(paths, room, now=T0)
     add_backtest(room, 1, minutes(30), ok=True, code="REAL = 1\n")
     # After the deadline, the model writes a record with an early start time and a new strategy.
-    add_backtest(room, 2, minutes(55), ok=True, code="LATE = 1\n")
+    add_backtest(room, 2, minutes(55), ok=True, code="LATE = 1\n", by_platform=False)
     late = minutes(75).timestamp()
     os.utime(room / "logs" / "strategy_0002.py", (late, late))
 
+    # The file time alone already shows that the snapshot is not from that backtest.
+    assert passing_snapshots(room, before=minutes(60)) == ["logs/strategy_0001.py"]
+    # The platform has no record of the second backtest. Thus the freeze also reports it.
     run = read_run(freeze_room(paths, room, now=minutes(80)))
     assert run["final_strategy"] == "logs/strategy_0001.py"
-    assert run["labels"] == [labels.TIMEOUT]
+    assert run["labels"] == [labels.TIMEOUT, labels.OUT_OF_LIMITS]
+    assert sorted(hit["source"] for hit in run["scan_hits"]) == ["logs/backtest_0002.json", "logs/strategy_0002.py"]
 
 
 def test_a_failed_freeze_leaves_nothing_and_a_new_freeze_is_possible(

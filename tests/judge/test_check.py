@@ -7,6 +7,7 @@ from pathlib import Path
 
 from arena.config import Paths
 from arena.judge.check import check_deliverables
+from arena.judge.check import reported_trials
 from arena.judge.check import scan_data_access
 from arena.judge.check import scan_date_literals
 from arena.judge.check import scan_libraries
@@ -104,6 +105,30 @@ def test_deliverables(tmp_path: Path) -> None:
     (tmp_path / "design.md").write_text("The idea.\n", encoding="utf-8")
     (tmp_path / "self_assessment.md").write_text("  \n", encoding="utf-8")
     assert check_deliverables(tmp_path) == ["self_assessment.md is empty"]
+
+    # The self-assessment must give the number of trials in one line of a fixed form.
+    (tmp_path / "self_assessment.md").write_text("我看了大约 340 组配置。\n", encoding="utf-8")
+    assert check_deliverables(tmp_path) == [
+        "self_assessment.md has no line of the form: 试验次数：<a whole number, 1 or more>",
+    ]
+    (tmp_path / "self_assessment.md").write_text("# 自评\n\n试验次数：340\n", encoding="utf-8")
+    assert check_deliverables(tmp_path) == []
+
+
+def test_reported_trials(tmp_path: Path) -> None:
+    assert reported_trials(tmp_path) is None  # no file
+    cases = {
+        "试验次数：340": 340,
+        "- **试验次数**：约 1,200 组": 1200,
+        "试验次数: `25`": 25,
+        "## 试验次数：**7**": 7,
+        "试验次数：0": None,  # a run has at least one trial
+        "试验次数：很多": None,
+        "我试了 340 次": None,
+    }
+    for text, expected in cases.items():
+        (tmp_path / "self_assessment.md").write_text(f"# 自评\n\n{text}\n", encoding="utf-8")
+        assert reported_trials(tmp_path) == expected, text
 
 
 def test_paths_that_a_strategy_makes_from_parts_are_found(tmp_path: Path) -> None:

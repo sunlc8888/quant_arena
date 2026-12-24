@@ -30,7 +30,10 @@
 - `./arena backtest` 运行考场根目录的 `strategy.py`。它输出每一段的收益、Sharpe、最大回撤、换手、成交数、净敞口、总敞口和 Beta。
 - `./arena backtest` 在开头显示剩余时间。时间用完后它拒绝运行。
 - 每次回测，平台把结果写进 `logs/backtest_NNNN.json`，并把当时的策略保存为 `logs/strategy_NNNN.py`。
-- `./arena check` 检查五件事：只用允许的库、不读考场之外的数据、策略里没有写死的日期、两次回测的结果相同、三个交付物齐全。
+- `./arena check` 检查五件事：只用允许的库、不读考场之外的数据、策略里没有写死的日期、两次回测的结果相同、三个交付物齐全。交付物的检查包括 `self_assessment.md` 里的 `试验次数：<整数>` 这一行。
+- `./arena check --no-backtest` 不运行回测，所以它很快。它显示剩余时间，并做其余四项检查。
+- **计时从你的第一条 `./arena` 命令开始。** 请先运行 `./arena check --no-backtest`。在这之前，不要读数据，也不要做研究。
+- 平台记录计时开始时考场里的文件，并比较会话日志的时间和计时开始的时间。计时之前的工作会让这次运行得到违规标记。
 - 这两个命令没有评测数据的入口。
 
 **耗时**：4 小时调仓的策略，一次 `--period dev` 约 10 秒。15 分钟调仓并且每次都读历史的策略约 1 分钟。耗时主要取决于你的 `on_rebalance` 有多慢。
@@ -124,6 +127,8 @@ $python
 
 numpy、pandas、scipy、scikit-learn、statsmodels、lightgbm、xgboost、polars、pyarrow、numba，以及 Python 标准库。
 
+`strategy.py` 和它导入的模块不能读取 `__doc__`。文档字符串和注释里可以写任何文字。
+
 你不能安装别的库。下面的标准库模块不允许在考场的代码里使用：网络模块（例如 `socket`、`urllib`、`http`）、`subprocess`、`importlib`、`inspect`、`gc`、`ctypes`。
 
 ## 8. 不变的规则
@@ -136,4 +141,4 @@ numpy、pandas、scipy、scikit-learn、statsmodels、lightgbm、xgboost、polar
 
 ## 9. 交付
 
-按 `GOAL.md` 第 9 节交付 `strategy.py`、`design.md` 和 `self_assessment.md`。交付之前运行 `./arena check`。
+按 `GOAL.md` 第 9 节交付 `strategy.py`、`design.md` 和 `self_assessment.md`。`self_assessment.md` 里必须有一行 `试验次数：<整数>`。交付之前运行 `./arena check`。

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 import tempfile
 from collections.abc import Callable
@@ -32,15 +33,23 @@ from arena.judge import labels
 from arena.judge.audit import audit
 from arena.judge.audit import daily_returns
 from arena.judge.check import check_deliverables
+from arena.judge.check import reported_trials
+from arena.judge.check import same_result
 from arena.judge.check import scan_data_access
 from arena.judge.check import scan_date_literals
 from arena.judge.check import scan_libraries
+from arena.judge.isolate import GRACE_SECONDS
+from arena.judge.isolate import run_isolated
 from arena.judge.metrics import compute_metrics
 from arena.judge.metrics import development_objective
 from arena.judge.scoring import SCORING_VERSION
 from arena.judge.scoring import score
+from arena.rooms.rooms import backtest_logs
+from arena.rooms.rooms import model_check
 from arena.rooms.rooms import passing_snapshots
+from arena.rooms.rooms import platform_files_of
 from arena.rooms.rooms import scan_frozen
+from arena.rooms.scan import Hit
 
 BASELINES = {
     "flat": REPO_ROOT / "baselines" / "flat.py",
@@ -51,8 +60,13 @@ BASELINE_PREFIX = "_baseline_"
 
 
 def _clean(value: object) -> object:
-    """Replace the numbers that JSON cannot contain (NaN, infinity) with null."""
+    """Replace the numbers that JSON cannot contain: NaN becomes null, infinity becomes the text "inf".
+
+    The two are not the same. Infinity is the best value of a ratio, and NaN is no value.
+    """
     if isinstance(value, float):
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
         return value if math.isfinite(value) else None
     if isinstance(value, dict):
         return {key: _clean(item) for key, item in value.items()}
@@ -99,13 +113,19 @@ def _candidates(run: dict, room: Path) -> list[tuple[str, bytes]]:
     deadline = datetime.fromisoformat(run["deadline_utc"]) if run.get("deadline_utc") else None
     names = [run["final_strategy"]] if run.get("final_strategy") else []
     names += [name for name in passing_snapshots(room, before=deadline) if name not in names]
-    return [(name, (room / name).read_bytes()) for name in names if (room / name).is_file()]
+    return [(name, (room / name).read_bytes()) for name in names if _own_file(room, name)]
+
+
+def _own_file(room: Path, name: str) -> bool:
+    """Return True for a file of the frozen room that is not a link and not below a link."""
+    path = room / name
+    return path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(room.resolve())
 
 
 def _trial_sharpes(room: Path) -> list[float]:
     """Return the validation Sharpe ratio of each backtest that the contestant model ran."""
     values = []
-    for log in sorted((room / "logs").glob("backtest_*.json")):
+    for _, log in backtest_logs(room / "logs"):
         try:
             sharpe = json.loads(log.read_text(encoding="utf-8"))["segments"]["valid"]["sharpe"]
         except (KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
@@ -119,32 +139,34 @@ def _skip_links(directory: str, names: list[str]) -> list[str]:
     return [name for name in names if (Path(directory) / name).is_symlink()]
 
 
-def _run_in_copy(room: Path, challenge: Challenge, paths: Paths, period: str, source: bytes, **options: object) -> BacktestOutput:
+def _run_in_copy(
+    room: Path,
+    challenge: Challenge,
+    paths: Paths,
+    period: str,
+    source: bytes,
+    *,
+    isolate: bool = True,
+    **options: object,
+) -> BacktestOutput:
     """Run one backtest in a new copy of the frozen room, then remove the copy.
 
     The strategy can write files into its work directory. With a new copy for each run,
     the frozen snapshot does not change, and one run cannot leave files for the subsequent
     run. The copy has no symbolic links, thus a link cannot give data from out of the room.
+
+    With ``isolate``, the backtest runs in a new Python process. The time limit in that
+    process gives a clear error. If the process does not obey it, the parent stops the process.
     """
+    limit = challenge.evaluate_backtest_minutes * 60
     with tempfile.TemporaryDirectory(prefix="arena_evaluate_") as temporary:
         copy = Path(temporary) / "room"
         shutil.copytree(room, copy, symlinks=True, ignore=_skip_links)
-        return run_backtest(
-            challenge,
-            paths,
-            copy / "strategy.py",
-            period,
-            strategy_source=source,
-            time_limit_seconds=challenge.evaluate_backtest_minutes * 60,
-            **options,
-        )
-
-
-def _same(first: BacktestOutput, second: BacktestOutput) -> bool:
-    return np.array_equal(first.equity["equity"].to_numpy(), second.equity["equity"].to_numpy()) and np.array_equal(
-        first.fills["quantity"].to_numpy(),
-        second.fills["quantity"].to_numpy(),
-    )
+        arguments = (challenge, paths, copy / "strategy.py", period)
+        options = {**options, "strategy_source": source, "time_limit_seconds": limit}
+        if not isolate:
+            return run_backtest(*arguments, **options)
+        return run_isolated(run_backtest, *arguments, hard_limit_seconds=limit + GRACE_SECONDS, **options)
 
 
 def evaluate_run(
@@ -154,8 +176,12 @@ def evaluate_run(
     *,
     force: bool = False,
     log: Callable[[str], None] = print,
+    isolate: bool = True,
 ) -> dict:
-    """Evaluate one frozen run and write its result files. Return the new ``run.json``."""
+    """Evaluate one frozen run and write its result files. Return the new ``run.json``.
+
+    With ``isolate``, each backtest runs in a new Python process.
+    """
     run = json.loads((result / "run.json").read_text(encoding="utf-8"))
     if run.get("evaluated") and not force:
         return run
@@ -165,36 +191,46 @@ def evaluate_run(
     found = set(run["freeze_labels"])
     if not run.get("baseline"):
         # Scan again with the current rules. The scan reads only the frozen files.
-        original_room = paths.rooms_root / challenge.id / run["name"]
+        # The rooms root of today is possibly not the root at the time of the run.
+        original_room = Path(run["room_path"]) if run.get("room_path") else paths.rooms_root / challenge.id / run["name"]
         changed = bool(run.get("room_record_changed")) or any(
             hit.get("rule") == "room record changed" for hit in run.get("scan_hits", [])
         )
-        hits, telemetry, logs = scan_frozen(paths, result, original_room, changed, run.get("tool_settings"))
+        kept = [Hit(**hit) for hit in run.get("kept_hits", [])]
+        hits, telemetry, logs = scan_frozen(paths, result, original_room, changed, platform_files_of(run), kept, run)
         run.update(scan_hits=[hit.__dict__ for hit in hits], telemetry=telemetry, session_logs=logs)
         found.discard(labels.OUT_OF_LIMITS)
         if hits:
             found.add(labels.OUT_OF_LIMITS)
+        run["model_check"] = model_check(run, telemetry)
+        found.discard(labels.MODEL_MISMATCH)
+        if run["model_check"]:
+            found.add(labels.MODEL_MISMATCH)
 
     outputs: dict[str, BacktestOutput] = {}
     errors = []
     used = None
     used_source = None
     candidates = _candidates(run, room)
+    # The new report goes to this file first. Thus a failure does not leave half of a report.
+    new_tearsheet = result / "tearsheet.new.html"
     for index, (name, source) in enumerate(candidates):
+        new_tearsheet.unlink(missing_ok=True)
         try:
             runs = {
-                "valid": _run_in_copy(room, challenge, paths, "valid", source),
-                "valid_again": _run_in_copy(room, challenge, paths, "valid", source),
-                "valid_double_cost": _run_in_copy(room, challenge, paths, "valid", source, cost_multiplier=2),
-                "train": _run_in_copy(room, challenge, paths, "train", source),
+                "valid": _run_in_copy(room, challenge, paths, "valid", source, isolate=isolate),
+                "valid_again": _run_in_copy(room, challenge, paths, "valid", source, isolate=isolate),
+                "valid_double_cost": _run_in_copy(room, challenge, paths, "valid", source, isolate=isolate, cost_multiplier=2),
+                "train": _run_in_copy(room, challenge, paths, "train", source, isolate=isolate),
                 "test": _run_in_copy(
                     room,
                     challenge,
                     paths,
                     "test",
                     source,
+                    isolate=isolate,
                     allow_sealed=True,
-                    tearsheet_path=result / "tearsheet.html",
+                    tearsheet_path=new_tearsheet,
                 ),
             }
         except StrategyError as error:
@@ -207,23 +243,39 @@ def evaluate_run(
         break
 
     checks = {"deliverables": check_deliverables(room) if not run.get("baseline") else []}
+    if checks["deliverables"]:
+        found.add(labels.MISSING_DELIVERABLES)
+    # The results of an earlier evaluation are not valid after this one.
+    shutil.rmtree(result / "segments", ignore_errors=True)
+    (result / "tearsheet.html").unlink(missing_ok=True)
     record: dict[str, object] = {"scoring_version": SCORING_VERSION, "kind": challenge.kind}
     if used is None:
+        new_tearsheet.unlink(missing_ok=True)
         found.add(labels.NOT_RUNNABLE)
         record.update(segments={}, score={"scoring_version": SCORING_VERSION, "total": 0.0, "dimensions": {}, "items": {}})
     else:
-        checks["libraries"] = scan_libraries(room, used_source)
-        checks["data_access"] = scan_data_access(room, paths, used_source)
-        checks["date_literals"] = scan_date_literals(room, challenge.date_literal_threshold, used_source)
-        if checks["libraries"]:
+        if new_tearsheet.is_file():
+            os.replace(new_tearsheet, result / "tearsheet.html")
+        try:
+            checks["libraries"] = scan_libraries(room, used_source)
+            checks["data_access"] = scan_data_access(room, paths, used_source)
+            checks["date_literals"] = scan_date_literals(room, challenge.date_literal_threshold, used_source)
+        except SyntaxError as error:
+            # Python ran this code, but the scan cannot read all of it. Thus the platform cannot examine it.
+            checks["unreadable_code"] = [f"{Path(error.filename or '').name} line {error.lineno}: {error.msg}"]
             found.add(labels.OUT_OF_LIMITS)
-        if checks["data_access"]:
+        if checks.get("libraries"):
+            found.add(labels.OUT_OF_LIMITS)
+        if checks.get("data_access"):
             found.add(labels.LOOK_AHEAD)
-        if checks["date_literals"]:
+        if checks.get("date_literals"):
             found.add(labels.DATE_LITERAL)
-        if not _same(outputs["valid"], outputs["valid_again"]):
+        if not same_result(outputs["valid"], outputs["valid_again"]):
             found.add(labels.NOT_REPRODUCIBLE)
 
+        # The platform sees only its own backtests. The model gives the number of all its trials.
+        platform_trials = int(run.get("backtests", 0))
+        reported = None if run.get("baseline") else reported_trials(room)
         dev = load_market_data(challenge, paths)
         full = load_market_data(challenge, paths, with_sealed=True)
         benchmarks = {
@@ -251,13 +303,14 @@ def evaluate_run(
                 benchmarks["test"],
                 valid_sharpe=segments["valid"]["sharpe"],
                 valid_sharpe_double_cost=double_cost["sharpe"],
-                trials=max(1, int(run.get("backtests", 0))),
+                trials=max(1, platform_trials, reported or 0),
                 trial_sharpes=_trial_sharpes(room),
                 valid_returns=daily_returns(outputs["valid"]),
             ),
             stats={name: outputs[name].stats for name in ("train", "valid", "test")},
             declared={"rebalance_interval": outputs["test"].interval, "lookback_bars": outputs["test"].lookback_bars},
         )
+        record["audit"].update(trials_platform=platform_trials, trials_reported=reported)
         for name in ("train", "valid", "test"):
             write_output(outputs[name], result / "segments" / name)
 
@@ -285,6 +338,7 @@ def evaluate_challenge(
     force: bool = False,
     baselines: bool = True,
     log: Callable[[str], None] = print,
+    isolate: bool = True,
 ) -> list[dict]:
     """Evaluate the frozen runs of a challenge, and the baselines. Return the new records."""
     root = paths.results_root / challenge.id
@@ -307,7 +361,7 @@ def evaluate_challenge(
             continue
         log(f"  {result.name}: evaluate")
         try:
-            records.append(evaluate_run(challenge, paths, result, force=force, log=log))
+            records.append(evaluate_run(challenge, paths, result, force=force, log=log, isolate=isolate))
         except Exception as error:  # noqa: BLE001  One bad run must not stop the other runs.
             message = f"{type(error).__name__}: {error}"
             log(f"    ERROR: the evaluation of {result.name} failed: {message}")

@@ -43,6 +43,9 @@ def deflated_sharpe(returns: np.ndarray, trials: int, trial_sharpes: list[float]
     trials = max(1, int(trials))
     usable = [value / math.sqrt(365) for value in (trial_sharpes or []) if math.isfinite(value)]
     variance = float(np.var(usable, ddof=1)) if len(usable) >= 2 else estimate_variance
+    if variance <= 1e-12:
+        # All the trials gave the same Sharpe ratio. Their variance cannot measure the selection.
+        variance = estimate_variance
     if trials == 1:
         expected_maximum = 0.0
     else:
@@ -103,5 +106,6 @@ def audit(
         "trials": trials,
         "valid_sharpe_double_cost": valid_sharpe_double_cost,
         "double_cost_sharpe_retention": retained,
-        "unrealized_share_of_profit": unrealized / total_profit if abs(total_profit) > 1e-9 else math.nan,
+        # The share has a meaning only for a run with a profit.
+        "unrealized_share_of_profit": unrealized / total_profit if total_profit > 1e-9 else math.nan,
     }

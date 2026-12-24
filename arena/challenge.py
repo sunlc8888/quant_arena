@@ -22,6 +22,8 @@ NANOS_PER_DAY = 86_400 * 1_000_000_000
 
 # Rebalance intervals that a strategy can declare, in minutes.
 INTERVAL_MINUTES = {"15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440}
+# The size of the bars that the engine replays. Phase 1 has only this size.
+BASE_BAR_MINUTES = 15
 
 
 def day_ns(day: date) -> int:
@@ -113,8 +115,15 @@ class Challenge:
         return self.test.start_ns
 
 
-def _period(raw: dict) -> Period:
-    return Period(start=raw["start"], end=raw["end"])
+def _day(value: object, name: str, path: Path) -> date:
+    """Return a date of a challenge file. YAML gives a date only for a value without quotation marks."""
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValueError(f"{path}: {name} must be a date such as 2024-01-31, without quotation marks. It is {value!r}.")
+    return value
+
+
+def _period(raw: dict, name: str, path: Path) -> Period:
+    return Period(start=_day(raw["start"], f"periods.{name}.start", path), end=_day(raw["end"], f"periods.{name}.end", path))
 
 
 def load_challenge(challenge: str | Path) -> Challenge:
@@ -136,10 +145,10 @@ def load_challenge(challenge: str | Path) -> Challenge:
         task=str(raw.get("task") or "").strip(),
         source=data["source"],
         bar_minutes=int(data["bar_minutes"]),
-        data_start=data["start"],
-        train=_period(periods["train"]),
-        valid=_period(periods["valid"]),
-        test=_period(periods["test"]),
+        data_start=_day(data["start"], "data.start", path),
+        train=_period(periods["train"], "train", path),
+        valid=_period(periods["valid"], "valid", path),
+        test=_period(periods["test"], "test", path),
         rules=Rules(
             starting_balance=Decimal(str(rules["starting_balance"])),
             cost_rate=Decimal(str(rules["cost_bps"])) / Decimal(10_000),
@@ -150,7 +159,11 @@ def load_challenge(challenge: str | Path) -> Challenge:
         budget_minutes=int(raw["budget"]["minutes"]),
         runs_per_model=int(raw["budget"]["runs_per_model"]),
         evaluate_backtest_minutes=int(raw["budget"].get("evaluate_backtest_minutes", 20)),
-        date_literal_threshold=raw.get("scan", {}).get("date_literal_threshold", periods["test"]["start"]),
+        date_literal_threshold=_day(
+            raw.get("scan", {}).get("date_literal_threshold", periods["test"]["start"]),
+            "scan.date_literal_threshold",
+            path,
+        ),
         instruments={
             code: InstrumentSpec(
                 code=code,
@@ -188,5 +201,22 @@ def _validate(challenge: Challenge, path: Path) -> None:
             f"{path}: the data starts {warm_up} days before the train segment, "
             f"but max_lookback_days is {challenge.rules.max_lookback_days}.",
         )
-    if challenge.bar_minutes not in INTERVAL_MINUTES.values():
-        raise ValueError(f"{path}: bar_minutes {challenge.bar_minutes} is not a permitted value.")
+    if challenge.bar_minutes != BASE_BAR_MINUTES:
+        raise ValueError(f"{path}: bar_minutes must be {BASE_BAR_MINUTES}. The engine replays only bars of this size.")
+    rules = challenge.rules
+    positive = {
+        "rules.starting_balance": rules.starting_balance,
+        "rules.max_weight": rules.max_weight,
+        "rules.max_leverage": rules.max_leverage,
+        "rules.max_lookback_days": rules.max_lookback_days,
+        "budget.minutes": challenge.budget_minutes,
+        "budget.runs_per_model": challenge.runs_per_model,
+        "budget.evaluate_backtest_minutes": challenge.evaluate_backtest_minutes,
+    }
+    for name, value in positive.items():
+        if not value > 0:
+            raise ValueError(f"{path}: {name} must be more than 0.")
+    if rules.cost_rate < 0:
+        raise ValueError(f"{path}: rules.cost_bps cannot be less than 0.")
+    if not challenge.instruments:
+        raise ValueError(f"{path}: the challenge has no instruments.")

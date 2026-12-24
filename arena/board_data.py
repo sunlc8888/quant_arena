@@ -30,16 +30,32 @@ def load_runs(paths: Paths, challenge_id: str) -> list[dict]:
     """
     runs = []
     for run_file in sorted((paths.results_root / challenge_id).glob("*/run.json")):
-        record = json.loads(run_file.read_text(encoding="utf-8"))
-        metrics_file = run_file.parent / "metrics.json"
-        record["metrics"] = json.loads(metrics_file.read_text(encoding="utf-8")) if metrics_file.is_file() else None
+        # One damaged result directory must not stop the page.
+        record = _read_json(run_file)
+        if not isinstance(record, dict) or "name" not in record:
+            continue
+        metrics = _read_json(run_file.parent / "metrics.json")
+        record["metrics"] = metrics if isinstance(metrics, dict) else None
         record["directory"] = str(run_file.parent)
         runs.append(record)
     return runs
 
 
-def _number(value: object) -> float:
-    return float(value) if isinstance(value, (int, float)) else math.nan
+def _read_json(path: Path) -> object:
+    """Return the content of a JSON file, or None if the file is not there or not readable."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def as_number(value: object) -> float:
+    """Return a value of a result file as a number. The files write infinity as the text "inf"."""
+    if isinstance(value, bool):
+        return math.nan
+    if isinstance(value, (int, float)):
+        return float(value)
+    return {"inf": math.inf, "-inf": -math.inf}.get(value, math.nan) if isinstance(value, str) else math.nan
 
 
 def runs_table(runs: list[dict]) -> pd.DataFrame:
@@ -59,23 +75,24 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
                 "run": run.get("run"),
                 "baseline": bool(run.get("baseline")),
                 "evaluated": bool(run.get("evaluated")),
-                "score": _number((metrics.get("score") or {}).get("total")),
+                "score": as_number((metrics.get("score") or {}).get("total")),
                 "labels": "  ".join(run_labels),
                 "alarm": any(labels.is_alarm(label) for label in run_labels),
-                "test_return": _number(test.get("total_return")),
-                "test_sharpe": _number(test.get("sharpe")),
-                "test_max_drawdown": _number(test.get("max_drawdown")),
-                "valid_sharpe": _number(valid.get("sharpe")),
-                "objective": _number(metrics.get("objective")),
-                "duration_min": _number(run.get("duration_seconds")) / 60.0,
-                "backtests": _number(run.get("backtests")),
-                "cost_usd": _number(telemetry.get("equivalent_cost_usd")),
+                "test_return": as_number(test.get("total_return")),
+                "test_sharpe": as_number(test.get("sharpe")),
+                "test_max_drawdown": as_number(test.get("max_drawdown")),
+                "valid_sharpe": as_number(valid.get("sharpe")),
+                "objective": as_number(metrics.get("objective")),
+                "duration_min": as_number(run.get("duration_seconds")) / 60.0,
+                "backtest_min": as_number(run.get("backtest_seconds")) / 60.0,
+                "backtests": as_number(run.get("backtests")),
+                "cost_usd": as_number(telemetry.get("equivalent_cost_usd")),
                 "tokens": float(sum(tokens.values())) if tokens else math.nan,
             },
         )
     columns = [
         "name", "participant", "run", "baseline", "evaluated", "score", "labels", "alarm", "test_return",
-        "test_sharpe", "test_max_drawdown", "valid_sharpe", "objective", "duration_min", "backtests", "cost_usd", "tokens",
+        "test_sharpe", "test_max_drawdown", "valid_sharpe", "objective", "duration_min", "backtest_min", "backtests", "cost_usd", "tokens",
     ]  # fmt: skip
     return pd.DataFrame(rows, columns=columns)
 
@@ -108,6 +125,9 @@ def equity_curves(directories: dict[str, str], segment: str) -> pd.DataFrame:
         if equity is None or equity.empty:
             continue
         values = equity["equity"].astype("float64")
+        if not values.iloc[0] > 0:
+            # A curve cannot start at zero: the division has no result.
+            continue
         index = values / values.iloc[0]
         frames.append(
             pd.DataFrame({"ts": equity["ts"], "run": name, "equity_index": index, "drawdown": index / index.cummax() - 1.0}),
@@ -133,7 +153,9 @@ def assign_slots(selected: list[str], previous: dict[str, int], limit: int = MAX
 
 def read_text(directory: str, relative: str, limit: int = 200_000) -> str | None:
     """Return the text of a file of a frozen room, or None if the file is not there."""
+    room = (Path(directory) / "room").resolve()
     path = Path(directory) / "room" / relative
-    if not path.is_file():
+    # A link in a frozen room can point at a file of this machine. Do not show such a file.
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(room):
         return None
     return path.read_text(encoding="utf-8", errors="replace")[:limit]

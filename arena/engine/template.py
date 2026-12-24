@@ -378,7 +378,8 @@ def clean_weights(
     for index, code in enumerate(symbols):
         value = raw.get(code, 0.0)
         try:
-            number = float(value)
+            # True and False are not weights, although Python can convert them to numbers.
+            number = math.nan if isinstance(value, (bool, np.bool_)) else float(value)
         except (TypeError, ValueError):
             number = math.nan
         if math.isfinite(number):
@@ -388,7 +389,8 @@ def clean_weights(
 
     clipped = np.clip(weights, -max_weight, max_weight)
     gross = float(np.abs(clipped).sum())
-    if gross > max_leverage:
+    # Float arithmetic gives 2.0000000000000004 for 20 weights of 0.1. That is not more than 2.0.
+    if gross > max_leverage * (1.0 + 1e-9):
         clipped = clipped * (max_leverage / gross)
-    limited = int(not np.array_equal(clipped, weights))
+    limited = int(not np.allclose(clipped, weights, rtol=0.0, atol=1e-12))
     return clipped, invalid, limited

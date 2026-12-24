@@ -38,7 +38,7 @@ from arena.engine.template import make_market
 from arena.engine.template import strategy_environment
 
 # The market data of a challenge, kept in memory between the runs of one process.
-_DATA_CACHE: dict[tuple[str, bool], MarketData] = {}
+_DATA_CACHE: dict[tuple[str, bool, Path, Path], MarketData] = {}
 
 
 @contextlib.contextmanager
@@ -68,7 +68,7 @@ def time_limit(seconds: float | None) -> Iterator[None]:
 
 def load_market_data(challenge: Challenge, paths: Paths, with_sealed: bool = False) -> MarketData:
     """Load the tables of a challenge. Only the final evaluation sets ``with_sealed``."""
-    key = (challenge.id, with_sealed)
+    key = (challenge.id, with_sealed, paths.data_root, paths.sealed_root)
     if key not in _DATA_CACHE:
         parts = ("dev", "sealed") if with_sealed else ("dev",)
         directories = [part_root(paths, challenge, part) / "tables" for part in parts]
@@ -84,7 +84,7 @@ def benchmark_returns(data: MarketData, start_ns: int, end_ns: int) -> np.ndarra
     daily = data.bars("1d")
     first = int(np.searchsorted(daily.ts_ns, start_ns))
     last = int(np.searchsorted(daily.ts_ns, end_ns))
-    if daily.ts_ns[first] != start_ns or daily.ts_ns[last] != end_ns:
+    if last >= len(daily.ts_ns) or daily.ts_ns[first] != start_ns or daily.ts_ns[last] != end_ns:
         raise ValueError("The daily table does not contain the limits of the segment.")
     close = daily.values["close"][first : last + 1]
     return (close[1:] / close[:-1] - 1.0).mean(axis=1)
@@ -161,12 +161,13 @@ def run_engine(
             raise StrategyError(f"The strategy code failed: {type(error).__name__}: {error}\n{trace}")
 
         final_equity = engine.portfolio.equity(VENUE)[USDT].as_double()
-        bridge.finish()
+        bridge.finish(final_equity)
         # The bridge follows the positions from the fills. Compare them with those of the engine.
         held = dict.fromkeys(challenge.symbols, 0.0)
         entry = dict.fromkeys(challenge.symbols, 0.0)
+        codes = {str(instrument.id): code for code, instrument in instruments.items()}
         for position in engine.cache.positions_open():
-            code = str(position.instrument_id).split("USDT")[0]
+            code = codes[str(position.instrument_id)]
             held[code] = float(position.signed_qty)
             entry[code] = float(position.avg_px_open)
         if not np.allclose(bridge.quantities, [held[code] for code in challenge.symbols], atol=1e-9):
@@ -212,6 +213,11 @@ def run_engine(
         "short_profit": bridge.short_profit,
         # Profit of the positions that are open at the end, at the last close.
         "unrealized_pnl_end": 0.0 if bridge.busted_at is not None else unrealized,
+        # Averages over the base bars of the segment, up to the bar where the run stopped.
+        "exposure_bars": bridge.exposure_bars,
+        "net_exposure": bridge.net_exposure_sum / bridge.exposure_bars if bridge.exposure_bars else 0.0,
+        "gross_exposure": bridge.gross_exposure_sum / bridge.exposure_bars if bridge.exposure_bars else 0.0,
+        "time_in_market": bridge.active_bars / bridge.exposure_bars if bridge.exposure_bars else 0.0,
         "busted": bridge.busted_at is not None,
         "busted_at": None if bridge.busted_at is None else pd.Timestamp(bridge.busted_at, tz="UTC").isoformat(),
         "cost_multiplier": cost_multiplier,

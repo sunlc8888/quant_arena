@@ -19,7 +19,7 @@ data:
   # The data starts 200 days before the train segment. These days are warm-up data.
   start: 2021-06-15
   # Fingerprints of the raw files. `arena data download` prints them and compares them.
-  fingerprint_dev: "831b0f50d2197fa83871d1624b2d5dd3c86655291cde5a002626bcbf1ce1d000"
+  fingerprint_dev: "aad78b20552b0b9c2aedc85281c5f0476f23fdd4170b68f2a5fe7c1bf5b09125"
   fingerprint_sealed: "a9e583a9b5c036a3515e41645fd3f699cdb1bbe34353619cb9e84ed55426a6a4"
 
 periods:

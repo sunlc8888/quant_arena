@@ -52,3 +52,39 @@ def test_a_backtest_in_a_room_uses_the_room_for_its_time_limit_and_records(
     status = cli.main(["backtest", "--strategy", str(outside / "strategy.py"), "--challenge", "crypto_cta_v1", "--no-log"])
     assert status == 2
     assert "must be in the room" in capsys.readouterr().out
+
+
+def test_a_run_that_cannot_run_loses_its_old_results_and_gets_its_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = Paths(tmp_path / "data", tmp_path / "sealed", tmp_path / "quant_arena_rooms", tmp_path / "results")
+    challenge = load_challenge("crypto_cta_v1")
+    result = paths.results_root / challenge.id / "tool__run1"
+    (result / "room").mkdir(parents=True)
+    (result / "room" / "strategy.py").write_text("class Strategy:\n    pass\n", encoding="utf-8")
+    # Files of an earlier evaluation.
+    (result / "segments" / "test").mkdir(parents=True)
+    (result / "segments" / "test" / "equity.parquet").write_text("old", encoding="utf-8")
+    (result / "tearsheet.html").write_text("old", encoding="utf-8")
+    kept = {"source": "logs/backtest_0001.json", "line": 0, "rule": "backtest records changed", "text": "changed"}
+    run = {
+        "challenge": challenge.id, "name": "tool__run1", "final_strategy": "strategy.py", "labels": [], "scan_hits": [],
+        "backtests": 0, "evaluated": True, "kept_hits": [kept],
+        "room_path": "/old/place/quant_arena_rooms/crypto_cta_v1/tool__run1",
+    }  # fmt: skip
+    (result / "run.json").write_text(json.dumps(run), encoding="utf-8")
+
+    def cannot_run(*_arguments: object, **_options: object) -> None:
+        raise evaluate.StrategyError("the strategy has an error")
+
+    monkeypatch.setattr(evaluate, "_run_in_copy", cannot_run)
+    after = evaluate.evaluate_run(challenge, paths, result, force=True, log=lambda _message: None)
+
+    assert not (result / "segments").exists()
+    assert not (result / "tearsheet.html").exists()
+    assert after["total_score"] == 0.0
+    # design.md and self_assessment.md are not there. The hit from the freeze step stays.
+    assert after["labels"] == [
+        evaluate.labels.MISSING_DELIVERABLES,
+        evaluate.labels.NOT_RUNNABLE,
+        evaluate.labels.OUT_OF_LIMITS,
+    ]
+    assert [hit["rule"] for hit in after["scan_hits"]] == ["backtest records changed"]

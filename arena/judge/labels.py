@@ -16,9 +16,11 @@ HIGH_DRAWDOWN = "⚠️ 高回撤"
 FALLBACK = "⚠️ 回退版本"
 TIMEOUT = "⚠️ 超时终止"
 INTERRUPTED = "⚠️ 额度中断"
+MODEL_MISMATCH = "⚠️ 模型不符"
 NOT_REPRODUCIBLE = "⚠️ 结果不可复现"
 DATE_LITERAL = "⚠️ 日期硬编码"
 NOT_RUNNABLE = "⚠️ 策略不能运行"
+MISSING_DELIVERABLES = "⚠️ 交付物缺失"
 
 LOOK_AHEAD = "🚨 疑似未来函数"
 OUT_OF_LIMITS = "🚨 越界嫌疑"
@@ -56,8 +58,8 @@ def metric_labels(kind: str, test: dict[str, float], busted: bool) -> list[str]:
 
 # The sequence of the labels on the leaderboard.
 ORDER = (
-    LOW_ACTIVITY, NET_EXPOSURE, HIGH_BETA, HIGH_DRAWDOWN, FALLBACK, TIMEOUT, INTERRUPTED,
-    NOT_REPRODUCIBLE, DATE_LITERAL, NOT_RUNNABLE, LOOK_AHEAD, OUT_OF_LIMITS, BUSTED,
+    LOW_ACTIVITY, NET_EXPOSURE, HIGH_BETA, HIGH_DRAWDOWN, FALLBACK, TIMEOUT, INTERRUPTED, MODEL_MISMATCH,
+    NOT_REPRODUCIBLE, DATE_LITERAL, MISSING_DELIVERABLES, NOT_RUNNABLE, LOOK_AHEAD, OUT_OF_LIMITS, BUSTED,
 )  # fmt: skip
 
 

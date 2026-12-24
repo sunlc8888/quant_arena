@@ -15,11 +15,13 @@ from nautilus_trader.model import Quantity
 from nautilus_trader.model import Symbol
 from nautilus_trader.model import Venue
 
+from arena.challenge import BASE_BAR_MINUTES
+
 VENUE = Venue("BINANCE")
 USDT = Currency.from_str("USDT")
 
 # The backtest replays bars of this length.
-BAR_MINUTES = 15
+BAR_MINUTES = BASE_BAR_MINUTES
 BAR_NANOS = BAR_MINUTES * 60 * 1_000_000_000
 
 

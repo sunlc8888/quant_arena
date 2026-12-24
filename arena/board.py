@@ -14,6 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from arena.board_data import MAX_SERIES
+from arena.board_data import as_number
 from arena.board_data import assign_slots
 from arena.board_data import challenges_with_results
 from arena.board_data import equity_curves
@@ -83,7 +84,12 @@ def theme_mode() -> str:
 
 
 def text_number(value: float, pattern: str) -> str:
-    return "—" if value is None or not math.isfinite(value) else format(value, pattern)
+    if value is None or math.isnan(value):
+        return "—"
+    if math.isinf(value):
+        # A ratio without an upper limit, for example a profit without a loss.
+        return "∞" if value > 0 else "-∞"
+    return format(value, pattern)
 
 
 def line_chart(curves: pd.DataFrame, value: str, title: str, pattern: str, slots: dict[str, int]) -> alt.LayerChart:
@@ -212,11 +218,11 @@ def compare_view(table: pd.DataFrame, runs: list[dict]) -> None:
     slots = {name: slot for name, slot in slots.items() if name in set(curves["run"])}
 
     st.markdown(f"**净值（{SEGMENT_NAMES[segment]}，起点为 1）**")
-    st.altair_chart(line_chart(curves, "equity_index", "净值", ".2f", slots), use_container_width=True)
+    st.altair_chart(line_chart(curves, "equity_index", "净值", ".2f", slots), width="stretch")
     st.markdown(f"**回撤（{SEGMENT_NAMES[segment]}）**")
-    st.altair_chart(line_chart(curves, "drawdown", "回撤", ".0%", slots), use_container_width=True)
+    st.altair_chart(line_chart(curves, "drawdown", "回撤", ".0%", slots), width="stretch")
     with st.expander("数据表"):
-        st.dataframe(curves.pivot(index="ts", columns="run", values="equity_index"), use_container_width=True)
+        st.dataframe(curves.pivot(index="ts", columns="run", values="equity_index"), width="stretch")
 
 
 def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
@@ -238,6 +244,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
     st.markdown("**标签和依据**")
     st.text("  ".join(run.get("labels") or ["（没有标签）"]))
     reasons = []
+    if run.get("model_check"):
+        reasons.append({"来源": "模型不符", "内容": run["model_check"]})
     for check, problems in (run.get("checks") or {}).items():
         reasons += [{"来源": f"检查：{check}", "内容": problem} for problem in problems]
     reasons += [
@@ -246,7 +254,7 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
     ]
     reasons += [{"来源": "策略不能运行", "内容": f"{error['strategy']}：{error['error']}"} for error in run.get("strategy_errors") or []]
     if reasons:
-        st.dataframe(pd.DataFrame(reasons), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(reasons), hide_index=True, width="stretch")
     if run.get("used_strategy"):
         st.caption(f"终审使用的策略文件：{run['used_strategy']}")
 
@@ -263,6 +271,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
             lines = [
                 f"耗时：{text_number(row['duration_min'], '.1f')} 分钟",
                 f"回测次数：{text_number(row['backtests'], '.0f')}",
+                f"累计回测时长：{text_number(row['backtest_min'], '.1f')} 分钟",
+                f"第一条消息到计时开始：{text_number(as_number(telemetry.get('lead_seconds')), '.0f')} 秒",
                 f"模型调用次数：{telemetry.get('api_calls', '—')}",
                 "Token：" + ("、".join(f"{kind} {count:,}" for kind, count in tokens.items()) if tokens else "unavailable"),
                 f"等效成本：{text_number(row['cost_usd'], '.2f')} USD",
@@ -278,10 +288,10 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
             cells = {"指标": title}
             for segment in ("train", "valid", "test"):
                 value = (segments.get(segment) or {}).get(key)
-                number = float(value) if isinstance(value, (int, float)) else math.nan
+                number = as_number(value)
                 cells[SEGMENT_NAMES[segment]] = text_number(number, ".2%" if key in PERCENT_METRICS else ",.2f")
             rows.append(cells)
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
         score = metrics.get("score") or {}
         if score.get("items"):
@@ -302,7 +312,9 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 ("空头的价格盈亏（USDT）", audit.get("short_profit"), ",.2f"),
                 ("R²", audit.get("r_squared"), ".2f"),
                 ("Deflated Sharpe（验证段）", audit.get("deflated_sharpe_valid"), ".2f"),
-                ("试验次数", audit.get("trials"), ".0f"),
+                ("试验次数（计算用，取下面两项里较大的）", audit.get("trials"), ".0f"),
+                ("平台记录的回测次数", audit.get("trials_platform"), ".0f"),
+                ("参赛模型自报的试验次数（未验证）", audit.get("trials_reported"), ".0f"),
                 ("两倍成本下验证段 Sharpe 的保留率", audit.get("double_cost_sharpe_retention"), ".2f"),
                 ("期末未平仓头寸的浮盈占比", audit.get("unrealized_share_of_profit"), ".2%"),
             ]

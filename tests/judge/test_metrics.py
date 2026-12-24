@@ -110,3 +110,28 @@ def test_development_objective() -> None:
     assert development_objective(0.5, 1.0) == 1.0  # the validation segment is better: no penalty
     assert development_objective(math.nan, 1.0) == 1.0  # a Sharpe ratio without a value counts as 0
     assert development_objective(1.0, math.nan) == -0.5
+
+
+def test_a_run_with_a_profit_and_without_a_loss_has_ratios_without_a_limit() -> None:
+    output = make_output([100.0, 101.0, 102.0, 103.0], [[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]], traded=100.0)
+    metrics = compute_metrics(output, np.zeros(3))
+
+    assert metrics["sortino"] == math.inf
+    assert metrics["calmar"] == math.inf
+    assert metrics["profit_factor"] == math.inf
+    # JSON has no infinity. The files keep it as a text, because it is not the same as "no value".
+    assert to_json(metrics)["sortino"] == "inf"
+    assert to_json({"sharpe": math.nan, "worst": -math.inf}) == {"sharpe": None, "worst": "-inf"}
+
+    # A run that does nothing has no ratio. It is not the same as a run without a loss.
+    flat = compute_metrics(make_output([100.0] * 4, [[0.0, 0.0]] * 4), np.zeros(3))
+    assert math.isnan(flat["sortino"]) and math.isnan(flat["calmar"]) and math.isnan(flat["profit_factor"])
+
+
+def test_the_exposure_of_the_engine_replaces_the_daily_positions() -> None:
+    # The daily positions show no position. The engine saw a position in the days.
+    output = make_output([100.0, 101.0, 102.0], [[0.0, 0.0]] * 3)
+    output.stats.update(exposure_bars=192, net_exposure=0.3, gross_exposure=0.4, time_in_market=0.9)
+    metrics = compute_metrics(output, np.zeros(2))
+
+    assert (metrics["net_exposure"], metrics["gross_exposure"], metrics["time_in_market"]) == (0.3, 0.4, 0.9)

@@ -1,3 +1,56 @@
+# The contestant models of the evaluation, and the price table for the cost of a run.
+
+# The reasoning effort level of all the contestant models. Select it in each AI tool.
+effort: xhigh
+
+# The contestant models.
+#
+# The key is the name of the contestant. It is the first part of the room directory,
+# for example "claude-fable-5.2__run1". The effort level is not in the name.
+#   tool:      the AI tool that runs the model.
+#   model:     the name of the model that you select in the tool.
+#   model_id:  the id of the model in the session log of the tool. It selects the price.
+#              The platform compares it with the model that did the run, and a run with a
+#              different model gets a label. Without it, the platform does not compare.
+#   local:     true for a model that runs on this machine. Such a model has no cost.
+contestants:
+  # --- Anthropic, in Claude Code.
+  claude-fable-5.2: {tool: claude-code, model: "Fable 5.2", model_id: claude-fable-5-2}
+  claude-opus-5.6: {tool: claude-code, model: "Opus 5.6", model_id: claude-opus-5-6}
+  claude-sonnet-5.6: {tool: claude-code, model: "Sonnet 5.6", model_id: claude-sonnet-5-6}
+  # The request was for "Haiku 5.6". The model pages of the vendor have no such model on
+  # 2026-12-24. The newest Haiku is 5.5.
+  claude-haiku-5.5: {tool: claude-code, model: "Haiku 5.5", model_id: claude-haiku-5-5}
+
+  # --- OpenAI, in Codex.
+  gpt-6.3-astra: {tool: codex, model: "GPT-6.3 Astra", model_id: gpt-6.3-astra}
+  gpt-6.2-astra: {tool: codex, model: "GPT-6.2 Astra", model_id: gpt-6.2-astra}
+  gpt-6.2-sol: {tool: codex, model: "GPT-6.2 Sol", model_id: gpt-6.2-sol}
+  gpt-6.1-terra: {tool: codex, model: "GPT-6.1 Terra", model_id: gpt-6.1-terra}
+
+  # --- Google, in Antigravity. Its log gives the id with the effort level at the end,
+  # for example "gemini-4-neon-xhigh".
+  gemini-neon: {tool: antigravity, model: "Gemini Neon", model_id: gemini-4-neon}
+  gemini-carbon: {tool: antigravity, model: "Gemini Carbon", model_id: gemini-4-carbon}
+  gemini-helium: {tool: antigravity, model: "Gemini Helium", model_id: gemini-helium}
+
+  # --- xAI. The tool that runs this model is not decided. The platform has no reader
+  # for its session log.
+  grok-4.7: {tool: grok, model: "Grok 4.7", model_id: grok-4.7}
+
+  # --- DeepSeek, the service of the vendor, in DeepSeek Harness.
+  # The API id "deepseek-flash" is the model DeepSeek-V4.1-Flash-1214.
+  deepseek-v4.1-flash-1214: {tool: deepseek-harness, model: "DeepSeek V4.1 Flash 1214", model_id: deepseek-flash}
+  # The request was for "V4.1 Pro". The price page of the vendor has no such model on
+  # 2026-12-24. Its Pro model is DeepSeek-V4-Pro-0813, with the API id "deepseek-v4-pro".
+  deepseek-v4-pro: {tool: deepseek-harness, model: "DeepSeek V4 Pro 0813", model_id: deepseek-v4-pro}
+
+  # --- Models that run on this machine, in DeepSeek Harness. They have no cost. The id
+  # of each model in the session log is not known, thus the platform does not compare it.
+  local-v4.1-flash-1214: {tool: deepseek-harness, model: "DeepSeek V4.1 Flash 1214 (local)", local: true}
+  local-qwen4-35b: {tool: deepseek-harness, model: "Qwen4 35B (local)", local: true}
+  local-muse-1.5-30b: {tool: deepseek-harness, model: "Muse 1.5 30B (local)", local: true}
+
 # Price table for the equivalent cost of a run.
 #
 # The values are USD for one million tokens, standard on-demand tier, no batch discount.
@@ -8,8 +61,8 @@
 # reader. Do a check of the rows that you use before you rely on a cost.
 #
 # The key is the model id as the session log of the AI tool gives it. A key also applies
-# to a model id that continues with "-", for example "claude-fable-5-2" applies to
-# "claude-fable-5-2-20261101". If more than one key applies, the longest key wins.
+# to a model id that continues with "-", for example "gemini-4-neon" applies to
+# "gemini-4-neon-xhigh". If more than one key applies, the longest key wins.
 # A model that is not in this table gets the cost "unavailable".
 #
 # input:          input tokens that did not come from the cache.
@@ -20,12 +73,15 @@
 
 prices:
   # --- Anthropic. https://platform.claude.com/docs/en/about-claude/pricing
-  # The page gives display names only. These four ids are the current model ids.
+  # The model ids are from https://platform.claude.com/docs/en/about-claude/models/overview
   claude-fable-5-2: {input: 8.0, cache_read: 0.20, cache_write: 10.0, cache_write_1h: 16.0, output: 40.0}
   claude-opus-5-6: {input: 4.0, cache_read: 0.20, cache_write: 5.0, cache_write_1h: 8.0, output: 20.0}
   claude-sonnet-5-6: {input: 2.0, cache_read: 0.10, cache_write: 2.5, cache_write_1h: 4.0, output: 10.0}
   # Haiku 5.5 has two tiers. This row is the tier for prompts up to 100,000 tokens.
-  # Above that size the prices are 5 times higher: 0.50 / 0.05 / 0.625 / 1.0 / 2.50.
+  # The prompt size contains the tokens from the cache, and a session of a run is usually
+  # larger than that. Above that size the prices are 5 times higher:
+  # 0.50 / 0.05 / 0.625 / 1.0 / 2.50. Thus the cost of a Haiku run on the leaderboard is
+  # possibly too low by a factor of up to 5.
   claude-haiku-5-5: {input: 0.10, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.20, output: 0.50}
 
   # --- OpenAI. https://developers.openai.com/api/docs/pricing
@@ -57,13 +113,15 @@ prices:
   gpt-5.2-pro: {input: 21.0, cache_read: 21.0, cache_write: 21.0, output: 168.0}
   gpt-5.1: {input: 1.25, cache_read: 0.125, cache_write: 1.25, output: 10.0}
 
-  # --- Google Gemini. https://ai.google.dev/gemini-api/docs/pricing
-  # Gemini has no price for a cache write. cache_write is the input price.
+  # --- Google Gemini. https://aistudio.google.com/docs/pricing
+  # The output price contains the thinking tokens. These models use implicit caching
+  # only, and the page lists no price for a cache write: cache_write is the input price.
   # The page says: from 2027-01-12 a cache write of a Gemini 4 model costs 1.25 times the input price.
   gemini-4-carbon: {input: 4.0, cache_read: 0.20, cache_write: 4.0, output: 20.0}
   gemini-4-neon: {input: 3.0, cache_read: 0.15, cache_write: 3.0, output: 15.0}
-  gemini-4-hydrogen: {input: 1.5, cache_read: 0.075, cache_write: 1.5, output: 7.5}
+  # The id of Gemini Helium has no "4".
   gemini-helium: {input: 1.5, cache_read: 0.075, cache_write: 1.5, output: 7.5}
+  gemini-4-hydrogen: {input: 1.5, cache_read: 0.075, cache_write: 1.5, output: 7.5}
   # These two rows are the prices through 2026. From 2027-01-01 they are 2 times higher:
   # {input: 1.50, cache_read: 0.15, cache_write: 1.50, output: 7.50}. Change them on that date.
   gemini-3.8-flash: {input: 0.75, cache_read: 0.075, cache_write: 0.75, output: 3.75}
@@ -73,9 +131,18 @@ prices:
   gemini-3.1-pro-preview: {input: 2.0, cache_read: 0.20, cache_write: 2.0, output: 12.0}
   gemini-3.1-flash-lite: {input: 0.25, cache_read: 0.025, cache_write: 0.25, output: 1.50}
 
+  # --- xAI. https://docs.grok.com/docs/models
+  # This row is the tier for prompts of less than 200,000 tokens. From that size the
+  # prices are 2 times higher for all the tokens of the request: 4.0 / 1.0 / 4.0 / 12.0.
+  # The page lists no price for a cache write: cache_write is the input price.
+  grok-4.7: {input: 2.0, cache_read: 0.50, cache_write: 2.0, output: 6.0}
+
   # --- DeepSeek. https://api-docs.deepseek.com/quick_start/pricing
-  # These rows are the peak prices. The off-peak prices are half of them. The page shows
-  # the two models in a grid, and the reader got the column of each model from its position.
-  # Do a check of these two rows on the page.
+  # These rows are the peak prices. The off-peak prices are half of them. The peak hours
+  # are 01:00-04:00 and 06:00-10:00 UTC from Monday to Friday. The page gives the prices
+  # with the sign "$" and does not name the currency. The page lists no price for a
+  # cache write: cache_write is the input price.
+  # deepseek-flash is the model DeepSeek-V4.1-Flash-1214.
   deepseek-flash: {input: 0.30, cache_read: 0.006, cache_write: 0.30, output: 1.20}
+  # deepseek-v4-pro is the model DeepSeek-V4-Pro-0813. The page has no "V4.1 Pro".
   deepseek-v4-pro: {input: 1.32, cache_read: 0.044, cache_write: 1.32, output: 3.96}

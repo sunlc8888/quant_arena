@@ -142,3 +142,120 @@ def test_format_is_found_after_many_records_of_the_tool(tmp_path: Path) -> None:
     preamble = [{"type": "attachment", "attachment": {"index": index}} for index in range(300)]
     log = write_log(tmp_path / "long.jsonl", preamble + claude_records("/rooms/a"))
     assert detect_format(log) == "claude-code"
+
+
+def test_tokens_and_cost_for_each_model(tmp_path: Path) -> None:
+    # The main session uses claude-x-1. A subagent uses a small model.
+    subagent = [
+        {"type": "assistant", "cwd": "/rooms/a", "timestamp": "2026-12-24T09:02:00Z", "requestId": "s1",
+         "message": {"id": "s1", "model": "claude-small", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}, "content": []}},
+        # A message that the tool wrote itself. No model made it.
+        {"type": "assistant", "cwd": "/rooms/a", "timestamp": "2026-12-24T09:02:01Z",
+         "message": {"id": "e1", "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0}, "content": []}},
+    ]  # fmt: skip
+    logs = [
+        write_log(tmp_path / "session.jsonl", claude_records("/rooms/a")),
+        write_log(tmp_path / "session" / "subagents" / "agent-1.jsonl", subagent),
+    ]
+    summaries = parse_logs(logs)
+    prices = {
+        "claude-x-1": {"input": 5.0, "cache_read": 0.5, "cache_write": 6.25, "cache_write_1h": 10.0, "output": 25.0},
+        "claude-small": {"input": 1.0, "cache_read": 0.1, "cache_write": 1.25, "output": 5.0},
+    }
+    record = telemetry_record(summaries, prices)
+
+    assert record["models"] == ["claude-x-1", "claude-small"]
+    assert record["tokens_by_model"]["claude-small"]["input"] == 1_000_000
+    assert record["tokens"]["input"] == 110 + 1_000_000
+    # claude-x-1: (110 * 5 + 2000 * 0.5 + 800 * 6.25 + 1500 * 10 + 120 * 25) / 1e6 = 0.02455
+    assert record["equivalent_cost_by_model"] == {"claude-x-1": pytest.approx(0.02455), "claude-small": pytest.approx(1.0)}
+    assert record["equivalent_cost_usd"] == pytest.approx(1.02455)
+
+    # Without the price of one model, the total is not known. The cost of the other model stays.
+    del prices["claude-small"]
+    record = telemetry_record(summaries, prices)
+    assert record["equivalent_cost_usd"] is None
+    assert record["equivalent_cost_by_model"] == {"claude-x-1": pytest.approx(0.02455), "claude-small": None}
+
+
+def test_codex_counts_a_total_that_repeats_one_time(tmp_path: Path) -> None:
+    records = codex_records("/rooms/b")
+    records.append(records[-1])  # the tool wrote the same total again
+    summary = parse_logs([write_log(tmp_path / "rollout-1.jsonl", records)])[0]
+
+    assert summary.api_calls == 2
+    assert summary.tokens_by_model == {
+        "gpt-x": {"input": 700, "cache_read": 1800, "cache_write": 0, "cache_write_1h": 0, "output": 90},
+    }
+
+
+def test_a_message_of_the_tool_itself_is_not_a_call_and_not_a_cost(tmp_path: Path) -> None:
+    records = [
+        {"type": "assistant", "cwd": "/rooms/a", "timestamp": "2026-12-24T09:00:00Z",
+         "message": {"id": "m1", "model": "claude-x-1", "usage": {"input_tokens": 1000, "output_tokens": 500}, "content": []}},
+        # The tool wrote this message. It has a token count, but no model made it.
+        {"type": "assistant", "cwd": "/rooms/a", "timestamp": "2026-12-24T09:00:01Z",
+         "message": {"id": "e1", "model": "<synthetic>", "usage": {"input_tokens": 1, "output_tokens": 0}, "content": []}},
+    ]  # fmt: skip
+    summary = parse_logs([write_log(tmp_path / "session.jsonl", records)])[0]
+    prices = {"claude-x-1": {"input": 2.0, "cache_read": 0.1, "cache_write": 2.5, "output": 10.0}}
+    record = telemetry_record([summary], prices)
+
+    assert summary.api_calls == 1
+    assert record["models"] == ["claude-x-1"]
+    assert record["equivalent_cost_by_model"] == {"claude-x-1": pytest.approx(0.007)}
+    assert record["equivalent_cost_usd"] == pytest.approx(0.007)
+
+
+def antigravity_records(room: str) -> list[dict]:
+    """A small copy of an Antigravity session log (transcript_full.jsonl)."""
+    return [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-24T04:06:02Z",
+         "content": f"<USER_REQUEST>\n你的运行文件夹是 `{room}`。请先运行 `./arena check --no-backtest`。\n</USER_REQUEST>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-24T04:06:05Z",
+         "model": "gemini-x-neon-xhigh", "input_tokens": 18000, "cache_read_tokens": 0, "output_tokens": 300, "thinking": "I must examine the directory.",
+         "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pwd && ./arena check --no-backtest", "toolSummary": "start"}}]},
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "exit_code": 1, "created_at": "2026-12-24T04:06:10Z",
+         "content": f"Command output:\n{room}\nThe time of this room starts now.\nTime left: 60 min 0 s"},
+        # A message of the tool itself, not of the user and not of the model.
+        {"step_index": 3, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-24T04:07:00Z", "content": "a task ended"},
+        {"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-24T04:30:33Z",
+         "model": "gemini-x-neon-xhigh", "input_tokens": 2000, "cache_read_tokens": 16000, "output_tokens": 700,
+         "tool_calls": [{"name": "write_file", "args": {"Path": f"{room}/design.md", "Content": "设计"}},
+                        {"name": "search_web", "args": {"query": "crypto momentum"}}]},
+    ]  # fmt: skip
+
+
+def test_antigravity_log(tmp_path: Path) -> None:
+    log = write_log(tmp_path / "transcript_full.jsonl", antigravity_records("/rooms/c"))
+    assert detect_format(log) == "antigravity"
+    summary = parse_logs([log])[0]
+
+    assert summary.format == "antigravity"
+    assert summary.models == ["gemini-x-neon-xhigh"]
+    assert (summary.api_calls, summary.tool_calls) == (2, 3)
+    # The input count of this tool does not contain the tokens from the cache.
+    assert summary.tokens == {"input": 20000, "cache_read": 16000, "cache_write": 0, "cache_write_1h": 0, "output": 1000}
+    assert (summary.first_utc, summary.last_utc) == ("2026-12-24T04:06:02Z", "2026-12-24T04:30:33Z")
+    texts = [text for _, text in summary.actions]
+    assert texts[0].startswith("run_command ") and "./arena check --no-backtest" in texts[0]
+    assert "The time of this room starts now." in texts[1]
+    assert any(text.startswith("search_web ") for text in texts)
+    assert not any("a task ended" in text or "I must examine" in text for text in texts)
+
+    # The model id has the effort level at its end. The price of the model without it applies.
+    prices = {"gemini-x-neon": {"input": 3.0, "cache_read": 0.15, "cache_write": 3.0, "output": 15.0}}
+    record = telemetry_record([summary], prices)
+    # (20000 * 3 + 16000 * 0.15 + 1000 * 15) / 1e6 = 0.0774
+    assert record["equivalent_cost_usd"] == pytest.approx(0.0774)
+
+
+def test_find_logs_of_antigravity_uses_the_room_in_the_first_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTIGRAVITY_HOME", raising=False)  # use the home directory of this test
+    room = tmp_path / "quant_arena_rooms" / "crypto_cta_v1" / "gemini__run1"
+    room.mkdir(parents=True)
+    brain = tmp_path / "home" / ".gemini" / "antigravity" / "brain"
+    mine = write_log(brain / "aaa" / ".system_generated" / "logs" / "transcript_full.jsonl", antigravity_records(str(room)))
+    write_log(brain / "bbb" / ".system_generated" / "logs" / "transcript_full.jsonl", antigravity_records("/another/room"))
+
+    assert find_logs(room, home=tmp_path / "home") == [mine]

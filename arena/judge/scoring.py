@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-SCORING_VERSION = 2
+SCORING_VERSION = 3
 
 # (points, lower limit, upper limit). A value at the lower limit or below gets 0 points.
 SHARPE = (25.0, -0.5, 3.0)
@@ -27,10 +27,14 @@ CTA_PURITY = (10.0, 1.0, 1.6)  # profit factor of the daily profit and loss
 def norm(value: float, low: float, high: float) -> float:
     """Map a value to the range 0 to 1 with a straight line, and limit it at the two ends.
 
-    A value that is not a number gives 0.
+    A value that is not a number gives 0. Positive infinity is the best possible value:
+    it gives 1. It comes from a ratio whose divisor is zero, for example a profit
+    without a loss.
     """
-    if not math.isfinite(value):
+    if math.isnan(value):
         return 0.0
+    if math.isinf(value):
+        return 1.0 if value > 0 else 0.0
     return min(1.0, max(0.0, (value - low) / (high - low)))
 
 

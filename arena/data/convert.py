@@ -256,8 +256,18 @@ def _file_bounds(relative_path: str) -> tuple[int, int]:
 
 
 def split_raw_hashes(hashes: dict[str, str], boundary_ns: int) -> tuple[dict[str, str], dict[str, str]]:
-    """Divide the raw files into those with development data and those with out-of-sample data."""
-    dev = {path: digest for path, digest in hashes.items() if _file_bounds(path)[0] < boundary_ns}
+    """Divide the raw files into those with development data and those with out-of-sample data.
+
+    A bar that closes at the boundary opened before it, thus it is in a file that starts
+    before the boundary. A funding settlement at the boundary is in the file that starts
+    at the boundary. The development data contains that settlement, thus that funding
+    file is in the two groups.
+    """
+    def has_dev_rows(path: str) -> bool:
+        start = _file_bounds(path)[0]
+        return start < boundary_ns or (start == boundary_ns and "fundingRate" in path)
+
+    dev = {path: digest for path, digest in hashes.items() if has_dev_rows(path)}
     sealed = {path: digest for path, digest in hashes.items() if _file_bounds(path)[1] > boundary_ns}
     return dev, sealed
 

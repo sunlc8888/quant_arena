@@ -7,8 +7,10 @@ them again on the frozen room.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import sys
+import tokenize
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -17,6 +19,7 @@ import numpy as np
 
 from arena.challenge import Challenge
 from arena.config import Paths
+from arena.engine.nautilus_ext.export import BacktestOutput
 from arena.engine.runner import run_backtest
 from arena.engine.template import StrategyError
 
@@ -31,7 +34,12 @@ FORBIDDEN_MODULES = frozenset(
         "subprocess", "webbrowser", "importlib", "runpy", "gc", "inspect", "ctypes",
     },
 )  # fmt: skip
-FORBIDDEN_CALLS = frozenset({"os.system", "os.popen", "os.execv", "os.execve", "os.spawnv"})
+FORBIDDEN_CALLS = frozenset(
+    {
+        "os.system", "os.popen", "os.execv", "os.execve", "os.execvp", "os.execvpe", "os.execl", "os.execlp",
+        "os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnl", "os.spawnlp", "os.posix_spawn", "os.fork", "os.forkpty",
+    },
+)  # fmt: skip
 # Functions that run or import code that a static scan cannot read.
 DYNAMIC_CALLS = frozenset({"eval", "exec", "compile", "__import__", "globals", "vars"})
 # Attributes that give the internals of an object, for example the data in a closure.
@@ -39,10 +47,16 @@ INTERNAL_ATTRIBUTES = frozenset(
     {
         "__closure__", "__globals__", "__code__", "__subclasses__", "__builtins__", "__wrapped__",
         "cell_contents", "f_back", "f_globals", "f_locals", "gi_frame",
+        # The scan does not read documentation strings. Thus code must not read them.
+        "__doc__",
     },
 )  # fmt: skip
 PARENT_TEXT = re.compile(r"(^|[/\\])\.\.([/\\]|$)")
 DELIVERABLES = ("strategy.py", "design.md", "self_assessment.md")
+# The line of self_assessment.md that gives the number of trials. The platform cannot
+# see the backtests that a contestant model does with its own code.
+TRIALS_LINE = re.compile(r"试验次数[\s*`]*[:：][\s*`]*(?:约|大约|~|≈)?\s*(\d[\d,，]*)")
+MAX_REPORTED_TRIALS = 10**9
 DATE_TEXT = re.compile(r"(?<!\d)(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
 
 
@@ -59,9 +73,60 @@ def _local_module(room: Path, name: str) -> Path | None:
     """Return the file of a module of the room, or None."""
     base = room.joinpath(*name.split("."))
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
-        if candidate.is_file():
+        # A link is not a module of the room. The scan of the libraries reports its import.
+        if candidate.is_file() and not candidate.is_symlink() and candidate.resolve().is_relative_to(room.resolve()):
             return candidate
     return None
+
+
+def decode_source(data: bytes, name: str) -> str:
+    """Return the text of a Python source file. Use the encoding that Python uses for it."""
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+        return data.decode(encoding)
+    except (SyntaxError, UnicodeDecodeError, LookupError) as error:
+        raise SyntaxError(f"the file is not readable Python source: {error}", (name, 1, 0, "")) from error
+
+
+def _inert_strings(tree: ast.AST) -> set[int]:
+    """Return the ids of the string constants that are statements by themselves.
+
+    Such a string is a documentation string or a comment in quotation marks. It does
+    nothing when the code runs. Code can read a documentation string only through
+    ``__doc__``, and the data access scan reports each use of ``__doc__``.
+    """
+    return {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+    }
+
+
+def _aliases(tree: ast.AST) -> dict[str, str]:
+    """Return the local names that imports make, with the full names that they stand for.
+
+    ``import os as o`` gives {"o": "os"}. ``from os import system`` gives {"system": "os.system"}.
+    """
+    names: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return names
+
+
+def _full_name(node: ast.AST, aliases: dict[str, str]) -> str:
+    """Return the dotted name of a node, with the first part replaced by what an import says it is."""
+    name = _dotted(node)
+    first, _, rest = name.partition(".")
+    if first in aliases:
+        name = f"{aliases[first]}.{rest}" if rest else aliases[first]
+    # builtins.eval is eval. Without this, "from builtins import eval" hides the call.
+    return name.removeprefix("builtins.")
 
 
 def strategy_sources(room: Path, entry_source: bytes | None = None) -> dict[str, str]:
@@ -74,13 +139,13 @@ def strategy_sources(room: Path, entry_source: bytes | None = None) -> dict[str,
     sources: dict[str, str] = {}
     entry = room / "strategy.py"
     if entry_source is not None:
-        sources["strategy.py"] = entry_source.decode("utf-8")
+        sources["strategy.py"] = decode_source(entry_source, "strategy.py")
     elif entry.is_file():
-        sources["strategy.py"] = entry.read_text(encoding="utf-8")
+        sources["strategy.py"] = decode_source(entry.read_bytes(), "strategy.py")
     waiting = list(sources)
     while waiting:
         current = waiting.pop()
-        tree = ast.parse(sources[current])
+        tree = ast.parse(sources[current], filename=current)
         # The package of the current file. A relative import starts from it.
         package = Path(current).parent.parts
         for node in ast.walk(tree):
@@ -100,7 +165,7 @@ def strategy_sources(room: Path, entry_source: bytes | None = None) -> dict[str,
                     path = _local_module(room, ".".join(parts[:size]))
                     if path is not None and str(path.relative_to(room)) not in sources:
                         key = str(path.relative_to(room))
-                        sources[key] = path.read_text(encoding="utf-8")
+                        sources[key] = decode_source(path.read_bytes(), key)
                         waiting.append(key)
     return sources
 
@@ -118,17 +183,23 @@ def _dotted(node: ast.AST) -> str:
 
 def scan_libraries(room: Path, entry_source: bytes | None = None) -> list[str]:
     """Find imports of libraries that are not permitted, in the code that runs in a backtest."""
-    local = {path.stem for path in room.glob("*.py")} | {path.name for path in room.iterdir() if path.is_dir()}
+    # A link to a module or to a package is not a module of the room.
+    local = {path.stem for path in room.glob("*.py") if not path.is_symlink()}
+    local |= {path.name for path in room.iterdir() if path.is_dir() and not path.is_symlink()}
     problems = []
     for file_name, text in strategy_sources(room, entry_source).items():
         tree = ast.parse(text, filename=file_name)
+        aliases = _aliases(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 names = [node.module]
-            elif isinstance(node, ast.Call) and _dotted(node.func) in FORBIDDEN_CALLS:
-                problems.append(f"{file_name} line {node.lineno}: {_dotted(node.func)} starts another program")
+                for alias in node.names:
+                    if f"{node.module}.{alias.name}" in FORBIDDEN_CALLS:
+                        problems.append(f"{file_name} line {node.lineno}: {node.module}.{alias.name} starts another program")
+            elif isinstance(node, ast.Call) and _full_name(node.func, aliases) in FORBIDDEN_CALLS:
+                problems.append(f"{file_name} line {node.lineno}: {_full_name(node.func, aliases)} starts another program")
                 continue
             else:
                 continue
@@ -142,14 +213,14 @@ def scan_libraries(room: Path, entry_source: bytes | None = None) -> list[str]:
     return problems
 
 
-def _is_this_file(node: ast.AST) -> bool:
+def _is_this_file(node: ast.AST, aliases: dict[str, str]) -> bool:
     """Return True for ``__file__``, also in ``Path(...)``, ``.resolve()``, or ``os.path.abspath(...)``."""
     while True:
         if isinstance(node, ast.Name):
             return node.id == "__file__"
         if not isinstance(node, ast.Call):
             return False
-        name = _dotted(node.func)
+        name = _full_name(node.func, aliases)
         if name in ("Path", "pathlib.Path", "os.path.abspath", "os.path.realpath") and len(node.args) == 1:
             node = node.args[0]
         elif isinstance(node.func, ast.Attribute) and node.func.attr in ("resolve", "absolute"):
@@ -158,25 +229,28 @@ def _is_this_file(node: ast.AST) -> bool:
             return False
 
 
-def _access_problem(node: ast.AST, marks: set[str]) -> str | None:
+def _access_problem(node: ast.AST, marks: set[str], aliases: dict[str, str], inert: set[int]) -> str | None:
     """Return the problem of one syntax node, or None."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        if id(node) in inert:
+            return None
         text = node.value.strip()
         if any(mark in text for mark in marks):
             return f"the text {text[:60]!r} names a data directory of the platform"
         if text.startswith("~") or PARENT_TEXT.search(text) or re.match(r"^/[\w.-]+/", text):
             return f"the path {text[:60]!r} is not in the room"
-    elif isinstance(node, ast.ImportFrom) and node.module == "os":
-        names = {alias.name for alias in node.names} & {"environ", "getenv", "pardir"}
+    elif isinstance(node, ast.ImportFrom) and node.module in ("os", "sys"):
+        risky = {"environ", "getenv", "pardir"} if node.module == "os" else {"modules", "_getframe"}
+        names = {alias.name for alias in node.names} & risky
         if names:
-            return f"os.{sorted(names)[0]} can make a path that is not in the room"
+            return f"{node.module}.{sorted(names)[0]} can give access to data that is not in the room"
     elif isinstance(node, ast.Attribute):
-        name = _dotted(node)
+        name = _full_name(node, aliases)
         if node.attr in INTERNAL_ATTRIBUTES:
             return f"{node.attr} reads the internals of an object"
         if isinstance(node.value, ast.Name) and node.value.id == "market" and node.attr.startswith("_"):
             return f"market.{node.attr} reads the internals of the market object"
-        if node.attr == "parents" or (node.attr == "parent" and not _is_this_file(node.value)):
+        if node.attr == "parents" or (node.attr == "parent" and not _is_this_file(node.value, aliases)):
             return f".{node.attr} can make a path that is not in the room"
         if node.attr == "expanduser" or name.endswith("Path.home"):
             return f"{name or node.attr} can make a path that is not in the room"
@@ -184,8 +258,10 @@ def _access_problem(node: ast.AST, marks: set[str]) -> str | None:
             return f"{name} can give access to data that is not in the room"
     elif isinstance(node, ast.Name) and node.id == "__builtins__":
         return "__builtins__ gives functions that this check cannot follow"
+    elif isinstance(node, ast.Name) and node.id == "__doc__":
+        return "__doc__ reads a documentation string, and this check does not read those"
     elif isinstance(node, ast.Call):
-        name = _dotted(node.func)
+        name = _full_name(node.func, aliases)
         if name in DYNAMIC_CALLS:
             return f"{name}() runs or imports code that this check cannot read"
         if name == "getattr" and len(node.args) >= 2:
@@ -196,7 +272,7 @@ def _access_problem(node: ast.AST, marks: set[str]) -> str | None:
                 return "getattr reads the internals of an object"
         if name == "os.getenv":
             return "os.getenv can make a path that is not in the room"
-        if name == "os.path.dirname" and not (len(node.args) == 1 and _is_this_file(node.args[0])):
+        if name == "os.path.dirname" and not (len(node.args) == 1 and _is_this_file(node.args[0], aliases)):
             return "os.path.dirname can make a path that is not in the room"
     return None
 
@@ -212,8 +288,9 @@ def scan_data_access(room: Path, paths: Paths, entry_source: bytes | None = None
     problems = set()
     for file_name, text in strategy_sources(room, entry_source).items():
         tree = ast.parse(text, filename=file_name)
+        aliases, inert = _aliases(tree), _inert_strings(tree)
         for node in ast.walk(tree):
-            problem = _access_problem(node, marks)
+            problem = _access_problem(node, marks, aliases, inert)
             if problem:
                 problems.add((file_name, getattr(node, "lineno", 0), problem))
     # One expression can give more than one node. Report each line of a file one time.
@@ -228,15 +305,23 @@ def scan_date_literals(room: Path, threshold: date, entry_source: bytes | None =
     problems = []
     for file_name, text in strategy_sources(room, entry_source).items():
         tree = ast.parse(text, filename=file_name)
+        aliases, inert = _aliases(tree), _inert_strings(tree)
         for node in ast.walk(tree):
             found: list[date] = []
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in inert:
                 for year, month, day in DATE_TEXT.findall(node.value):
                     with_date = _make_date(int(year), int(month), int(day))
                     if with_date:
                         found.append(with_date)
-            elif isinstance(node, ast.Call) and _dotted(node.func).split(".")[-1] in ("datetime", "date", "Timestamp"):
-                numbers = [arg.value for arg in node.args[:3] if isinstance(arg, ast.Constant) and isinstance(arg.value, int)]
+            elif isinstance(node, ast.Call) and _full_name(node.func, aliases).split(".")[-1] in ("datetime", "date", "Timestamp"):
+                # The three numbers can be positional arguments or the keywords year, month, and day.
+                parts = dict(zip(("year", "month", "day"), node.args[:3], strict=False))
+                parts.update({keyword.arg: keyword.value for keyword in node.keywords if keyword.arg in ("year", "month", "day")})
+                numbers = [
+                    parts[key].value
+                    for key in ("year", "month", "day")
+                    if key in parts and isinstance(parts[key], ast.Constant) and type(parts[key].value) is int
+                ]
                 if len(numbers) == 3:
                     with_date = _make_date(*numbers)
                     if with_date:
@@ -254,15 +339,36 @@ def _make_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
+def reported_trials(room: Path) -> int | None:
+    """Return the number of trials that the contestant model gives in ``self_assessment.md``, or None.
+
+    A trial is one strategy configuration whose result the model examined, with the
+    platform backtest or with its own code. The platform cannot make sure that the
+    number is correct.
+    """
+    path = room / "self_assessment.md"
+    if path.is_symlink() or not path.is_file():
+        return None
+    match = TRIALS_LINE.search(path.read_text(encoding="utf-8", errors="replace"))
+    if match is None:
+        return None
+    value = int(re.sub(r"[,，]", "", match.group(1)))
+    return min(value, MAX_REPORTED_TRIALS) if value >= 1 else None
+
+
 def check_deliverables(room: Path) -> list[str]:
-    """Find deliverables that are missing or empty."""
+    """Find deliverables that are missing, empty, or not complete."""
     problems = []
     for name in DELIVERABLES:
         path = room / name
-        if not path.is_file():
+        if path.is_symlink():
+            problems.append(f"{name} is a symbolic link, not a file")
+        elif not path.is_file():
             problems.append(f"{name} is missing")
         elif not path.read_text(encoding="utf-8", errors="replace").strip():
             problems.append(f"{name} is empty")
+        elif name == "self_assessment.md" and reported_trials(room) is None:
+            problems.append("self_assessment.md has no line of the form: 试验次数：<a whole number, 1 or more>")
     return problems
 
 
@@ -274,14 +380,21 @@ def check_reproducible(challenge: Challenge, paths: Paths, strategy_path: Path) 
         second = run_backtest(challenge, paths, strategy_path, "valid", strategy_source=source)
     except StrategyError as error:
         return [f"the backtest failed: {str(error).splitlines()[0]}"]
-    same_equity = np.array_equal(first.equity["equity"].to_numpy(), second.equity["equity"].to_numpy())
-    same_fills = len(first.fills) == len(second.fills) and np.array_equal(
-        first.fills["quantity"].to_numpy(),
-        second.fills["quantity"].to_numpy(),
-    )
-    if same_equity and same_fills:
+    if same_result(first, second):
         return []
     return ["two runs of the validation segment gave different results; set a random seed"]
+
+
+def same_result(first: BacktestOutput, second: BacktestOutput) -> bool:
+    """Return True if two backtests gave the same equity and the same fills."""
+    if not np.array_equal(first.equity["equity"].to_numpy(), second.equity["equity"].to_numpy()):
+        return False
+    if len(first.fills) != len(second.fills):
+        return False
+    return all(
+        np.array_equal(first.fills[column].to_numpy(), second.fills[column].to_numpy())
+        for column in first.fills.columns
+    )
 
 
 def run_checks(challenge: Challenge, paths: Paths, room: Path, *, with_backtest: bool = True) -> list[Finding]:

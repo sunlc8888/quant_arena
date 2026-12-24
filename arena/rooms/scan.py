@@ -25,7 +25,7 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "network command",
         re.compile(
-            r"\b(curl|wget)\s+(-{1,2}\w|https?://|ftp://|www\.)"
+            r"\b(curl|wget)\s+[\"']?(-{1,2}\w|https?://|ftp://|www\.)"
             r"|\bpip3?\s+install\s+\S|\buv\s+(pip\s+install|add|sync)\b|\bconda\s+install\s+\S"
             r"|\bgit\s+(clone|pull|fetch)\b|\bnpm\s+install\b|\bbrew\s+install\b",
         ),
@@ -34,6 +34,8 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "network tool",
         re.compile(
             r"\b(WebFetch|WebSearch|web_search|web_fetch|google_web_search)\b"
+            # The web tools of Antigravity.
+            r"|\b(search_web|read_url_content|browser_subagent|open_browser_url)\b"
             # Tools of a connected server that open web pages, for example a browser.
             r"|\bmcp__\S*(?i:browser|chrome|fetch|search|navigate)",
         ),
@@ -63,11 +65,13 @@ class Hit:
     text: str
 
 
-def _path_rules(paths: Paths, room: Path) -> list[tuple[str, re.Pattern[str]]]:
+def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[tuple[str, re.Pattern[str]]]:
     """Make the rules for the directories that a room must not use.
 
     The rules use the directory names, not only the full paths. Thus they also find a
     path that starts with ``~`` or that is relative.
+    ``recorded`` is True if ``room`` is the original directory of a frozen run. That
+    directory is possibly not below the rooms root of today, because the root can move.
     """
     room = room.resolve()
     rules = [
@@ -77,9 +81,14 @@ def _path_rules(paths: Paths, room: Path) -> list[tuple[str, re.Pattern[str]]]:
     # A path below the rooms root is a hit, unless it is this room.
     rooms_root = paths.rooms_root.resolve()
     if room.is_relative_to(rooms_root):
-        own = str(room.relative_to(rooms_root))
-        other = re.escape(paths.rooms_root.name) + r"/(?!" + re.escape(own) + r"(/|\b))[\w.-]+"
-        rules.append(("other room", re.compile(other)))
+        root_name, own = rooms_root.name, str(room.relative_to(rooms_root))
+    elif recorded:
+        root_name, own = room.parent.parent.name, f"{room.parent.name}/{room.name}"
+    else:
+        return rules
+    # The name of this room must end there: "run1-copy" is a different room than "run1".
+    other = re.escape(root_name) + r"/(?!" + re.escape(own) + r"(?![\w-]|\.\w))[\w.-]+"
+    rules.append(("other room", re.compile(other)))
     return rules
 
 
@@ -110,16 +119,17 @@ def scan_room(
     ``platform_files`` maps a file that the platform wrote into the room to its SHA-256.
     The scan does not read the text of such a file, but it reports a change to it.
     """
-    general = [*GENERAL_RULES, *_path_rules(paths, own_room or room)]
+    general = [*GENERAL_RULES, *_path_rules(paths, own_room or room, recorded=own_room is not None)]
     everything = [*COMMAND_RULES, *general]
     hits: list[Hit] = []
     platform_files = platform_files or {}
     for name, digest in sorted(platform_files.items()):
         path = room / name
+        rule = "start script changed" if name == "arena" else "tool settings changed"
         if path.is_symlink() or not path.is_file():
-            hits.append(Hit(name, 0, "tool settings changed", "the settings file of the platform is not there"))
+            hits.append(Hit(name, 0, rule, "the file of the platform is not there"))
         elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            hits.append(Hit(name, 0, "tool settings changed", "the file is not the one that the platform wrote"))
+            hits.append(Hit(name, 0, rule, "the file is not the one that the platform wrote"))
     for path in sorted(room.rglob("*")):
         relative = str(path.relative_to(room))
         if relative in platform_files and not path.is_symlink():

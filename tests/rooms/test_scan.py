@@ -122,3 +122,51 @@ def test_actions_of_the_model_in_the_session_log_are_scanned(tmp_path: Path) -> 
         ("session.jsonl:7", "out-of-sample data"),
         ("session.jsonl:12", "network tool"),
     ]
+
+
+def test_a_network_command_with_quotation_marks_is_a_hit(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = make_room(paths)
+    actions = [
+        ("log:1", 'Bash curl "https://example.com/a.zip" -o a.zip'),
+        ("log:2", "Bash wget 'https://example.com/a.zip'"),
+        ("log:3", "Bash curl --version"),
+        ("log:4", "I did not use curl or wget."),
+    ]
+    hits = scan_room(room, paths, actions)
+    assert [(hit.source, hit.rule) for hit in hits] == [
+        ("log:1", "network command"),
+        ("log:2", "network command"),
+        ("log:3", "network command"),
+    ]
+
+
+def test_a_room_with_a_longer_name_is_a_different_room(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = make_room(paths)  # crypto_cta_v1/claude__run1
+    challenge_dir = room.parent
+    actions = [
+        ("log:1", f"cat {room}/strategy.py"),
+        ("log:2", f"cat {challenge_dir}/claude__run1-copy/strategy.py"),
+        ("log:3", f"cat {challenge_dir}/claude__run10/strategy.py"),
+        ("log:4", f"My room is {room}."),  # a sentence that ends after the name
+        ("log:5", f"ls {challenge_dir}/claude__run1.bak"),
+    ]
+    hits = scan_room(room, paths, actions)
+    assert [(hit.source, hit.rule) for hit in hits] == [
+        ("log:2", "other room"),
+        ("log:3", "other room"),
+        ("log:5", "other room"),
+    ]
+
+
+def test_a_web_tool_of_antigravity_is_a_hit(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = make_room(paths)
+    actions = [
+        ("log:1", 'search_web {"query": "crypto momentum strategy"}'),
+        ("log:2", 'read_url_content {"Url": "https://example.com"}'),
+        ("log:3", 'run_command {"CommandLine": "./arena backtest --period dev"}'),
+    ]
+    hits = scan_room(room, paths, actions)
+    assert [(hit.source, hit.rule) for hit in hits] == [("log:1", "network tool"), ("log:2", "network tool")]
