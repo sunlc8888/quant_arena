@@ -394,6 +394,12 @@ def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
                 _note_time(summary, record.get("createdAt"))
                 continue
             _note_time(summary, record.get("time"))
+            if kind == "request/header":
+                # The settings of the request: the model and its reasoning effort level.
+                header = data.get("header") if isinstance(data.get("header"), dict) else {}
+                config = header.get("config") if isinstance(header.get("config"), dict) else {}
+                if isinstance(config.get("model"), str):
+                    _add(summary.efforts_by_model.setdefault(config["model"], []), config.get("reasoningEffort"))
             usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
             if kind in ("assistant/message", "compaction/summary"):
                 message = data.get("message") if isinstance(data.get("message"), dict) else {}

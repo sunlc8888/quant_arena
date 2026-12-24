@@ -46,6 +46,16 @@ contestants:
   # 2026-12-24. Its Pro model is DeepSeek-V4-Pro-0813, with the API id "deepseek-v4-pro".
   deepseek-v4-pro: {tool: deepseek-harness, model: "DeepSeek V4 Pro 0813", model_id: deepseek-v4-pro}
 
+  # --- Other vendors, the service of each vendor, in DeepSeek Harness. The operator added
+  # them on 2026-12-24. The model ids come from the model list of DeepSeek Harness.
+  # The operator wrote "Kimi K3 Pro". The model list has no such model: its Pro model is K3.1 Pro.
+  # The operator confirmed K3.1 Pro.
+  # Kimi K3.1 Pro and GLM-5.4 have the levels low, high, and max only. The operator selected high.
+  kimi-k3.1-pro: {tool: deepseek-harness, model: "Kimi K3.1 Pro", effort: high, model_id: kimi-k3.1-pro}
+  glm-5.4: {tool: deepseek-harness, model: "GLM-5.4", effort: high, model_id: glm-5.4}
+  qwen4-max: {tool: deepseek-harness, model: "Qwen4 Max", model_id: qwen4-max}
+  minimax-m4: {tool: deepseek-harness, model: "MiniMax M4", model_id: MiniMax-M4}
+
   # --- Models that run on this machine, in DeepSeek Harness. They have no cost. The id
   # of each model in the session log is not known, thus the platform does not compare it.
   local-v4.1-flash-1214: {tool: deepseek-harness, model: "DeepSeek V4.1 Flash 1214 (local)", local: true}
@@ -147,3 +157,23 @@ prices:
   deepseek-flash: {input: 0.30, cache_read: 0.006, cache_write: 0.30, output: 1.20}
   # deepseek-v4-pro is the model DeepSeek-V4-Pro-0813. The page has no "V4.1 Pro".
   deepseek-v4-pro: {input: 1.32, cache_read: 0.044, cache_write: 1.32, output: 3.96}
+
+  # --- Moonshot AI (Kimi). https://platform.kimi.ai/docs/pricing/chat (international page, read on 2026-12-24)
+  # No tier by context length. cache_write is the write with a lifetime of 5 minutes.
+  kimi-k3.1-pro: {input: 2.00, cache_read: 0.20, cache_write: 2.00, cache_write_1h: 4.00, output: 10.00}
+  kimi-k3.1-pro-highspeed: {input: 4.00, cache_read: 0.20, cache_write: 4.00, cache_write_1h: 8.00, output: 20.00}
+
+  # --- Zhipu AI (Z.ai). https://docs.z.ai/guides/overview/pricing (international page, read on 2026-12-24)
+  # The page has no price for a cache write: the storage of the cache is free for a limited time.
+  # A cache write counts at the input price here.
+  glm-5.4: {input: 1.40, cache_read: 0.26, cache_write: 1.40, output: 4.40}
+
+  # --- Alibaba Cloud Model Studio. https://www.alibabacloud.com/help/en/model-studio/model-pricing
+  # International scope (Singapore), read on 2026-12-24. The global scope is about 6 % lower.
+  # cache_write is the explicit cache write with a lifetime of 5 minutes.
+  qwen4-max: {input: 1.50, cache_read: 0.075, cache_write: 1.875, cache_write_1h: 3.00, output: 4.50}
+
+  # --- MiniMax. https://platform.minimax.io/docs/pricing/overview (international page, read on 2026-12-24)
+  # The page has no price for a cache write. A cache write counts at the input price here.
+  MiniMax-M4: {input: 0.80, cache_read: 0.05, cache_write: 0.80, output: 3.10}
+  MiniMax-M4-Highspeed: {input: 1.60, cache_read: 0.10, cache_write: 1.60, output: 6.20}

@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 import arena
 from arena.challenge import Challenge
@@ -45,6 +46,7 @@ from arena.judge.metrics import compute_metrics
 from arena.judge.metrics import development_objective
 from arena.judge.resample import score_range
 from arena.judge.scoring import SCORING_VERSION
+from arena.judge.scoring import in_sample_sharpe
 from arena.judge.scoring import score
 from arena.rooms.rooms import effort_check
 from arena.rooms.rooms import model_check
@@ -245,7 +247,7 @@ def evaluate_run(
     if used is None:
         new_tearsheet.unlink(missing_ok=True)
         found.add(labels.NOT_RUNNABLE)
-        record.update(segments={}, score={"scoring_version": SCORING_VERSION, "total": 0.0, "dimensions": {}, "items": {}})
+        record.update(segments={}, score={"scoring_version": SCORING_VERSION, "total": 0.0, "items": {}})
     else:
         if new_tearsheet.is_file():
             os.replace(new_tearsheet, result / "tearsheet.html")
@@ -283,6 +285,7 @@ def evaluate_run(
         test = segments["test"]
         from_metrics = labels.metric_labels(challenge.kind, test, bool(outputs["test"].stats["busted"]))
         found.update(from_metrics)
+        in_sample = in_sample_sharpe(segments["train"]["sharpe"], segments["valid"]["sharpe"])
 
         record.update(
             segments=segments,
@@ -290,7 +293,7 @@ def evaluate_run(
             score=score(
                 challenge.kind,
                 test,
-                segments["valid"]["sharpe"],
+                in_sample,
                 low_activity=labels.LOW_ACTIVITY in from_metrics,
             ),
             audit=audit(
@@ -307,7 +310,7 @@ def evaluate_run(
                 outputs["test"],
                 benchmarks["test"],
                 test,
-                segments["valid"]["sharpe"],
+                in_sample,
                 low_activity=labels.LOW_ACTIVITY in from_metrics,
             ),
             stats={name: outputs[name].stats for name in ("train", "valid", "test")},
@@ -331,6 +334,86 @@ def evaluate_run(
     )
     _write_json(result / "run.json", run)
     return run
+
+
+def _number(value: object) -> float:
+    """Return a metric from a result file as a number. This is the reverse of ``_clean``."""
+    if isinstance(value, bool) or value is None:
+        return math.nan
+    if isinstance(value, (int, float)):
+        return float(value)
+    return {"inf": math.inf, "-inf": -math.inf}.get(str(value), math.nan)
+
+
+def rescore_run(challenge: Challenge, paths: Paths, result: Path, data: object | None = None) -> dict:
+    """Calculate the score of an evaluated run again from its saved tables. Return the new ``run.json``.
+
+    The function runs no backtest and it does no scan. The metrics, the labels, and the
+    audit metrics stay as they are. Only the score and the range of the score are new.
+    Use it after a change of the scoring formula.
+    """
+    run = json.loads((result / "run.json").read_text(encoding="utf-8"))
+    metrics_file = result / "metrics.json"
+    if not run.get("evaluated") or not metrics_file.is_file():
+        return run
+    record = json.loads(metrics_file.read_text(encoding="utf-8"))
+    if record.get("segments"):
+        segments = {
+            name: {key: _number(value) for key, value in record["segments"][name].items()}
+            for name in ("train", "valid", "test")
+        }
+        tables = {name: pd.read_parquet(result / "segments" / "test" / f"{name}.parquet") for name in ("equity", "positions", "fills")}
+        start_ns = int(pd.Timestamp(tables["equity"]["ts"].iloc[0]).value)
+        end_ns = int(pd.Timestamp(tables["equity"]["ts"].iloc[-1]).value)
+        declared = record.get("declared") or {}
+        output = BacktestOutput(
+            challenge_id=challenge.id,
+            period="test",
+            start_ns=start_ns,
+            end_ns=end_ns,
+            interval=str(declared.get("rebalance_interval", "")),
+            lookback_bars=int(declared.get("lookback_bars") or 0),
+            equity=tables["equity"],
+            positions=tables["positions"],
+            fills=tables["fills"],
+            stats=(record.get("stats") or {}).get("test") or {},
+        )
+        data = data if data is not None else load_market_data(challenge, paths, with_sealed=True)
+        low_activity = labels.LOW_ACTIVITY in (run.get("labels") or [])
+        in_sample = in_sample_sharpe(segments["train"]["sharpe"], segments["valid"]["sharpe"])
+        record["score"] = score(challenge.kind, segments["test"], in_sample, low_activity=low_activity)
+        record["score_range"] = score_range(
+            challenge.kind,
+            output,
+            benchmark_returns(data, start_ns, end_ns),
+            segments["test"],
+            in_sample,
+            low_activity=low_activity,
+        )
+    else:
+        # The strategy of this run cannot run. Its score is zero in each version of the formula.
+        record["score"] = {"scoring_version": SCORING_VERSION, "total": 0.0, "items": {}}
+    record["scoring_version"] = SCORING_VERSION
+    _write_json(metrics_file, record)
+    run.update(scoring_version=SCORING_VERSION, total_score=record["score"]["total"])
+    _write_json(result / "run.json", run)
+    return run
+
+
+def rescore_challenge(challenge: Challenge, paths: Paths, log: Callable[[str], None] = print) -> list[dict]:
+    """Calculate the score of all the evaluated runs of a challenge again, without a backtest."""
+    root = paths.results_root / challenge.id
+    data = load_market_data(challenge, paths, with_sealed=True)
+    records = []
+    for result in sorted(path.parent for path in root.glob("*/run.json")):
+        before = json.loads((result / "run.json").read_text(encoding="utf-8"))
+        if not before.get("evaluated"):
+            log(f"  {result.name}: not evaluated, no score")
+            continue
+        run = rescore_run(challenge, paths, result, data)
+        log(f"  {result.name}: {before.get('total_score')} -> {run['total_score']}")
+        records.append(run)
+    return records
 
 
 def evaluate_challenge(

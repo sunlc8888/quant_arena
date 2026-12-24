@@ -97,6 +97,8 @@ uv run arena room create crypto_cta_v1 --all --run 1
 - Codex 和 Gemini CLI 只在你信任这个文件夹之后才读取它们。
 - Codex 和 Gemini 的两份文件是按官方文档写的，还没有在真实的运行里验证过。
 - Cursor 和 DeepSeek Harness 还没有设置文件。请在这两个工具里手动关闭联网。
+- **DeepSeek Harness：粘贴提示词之前，先把这个会话的权限改成完全访问，并关闭审批。** 平台把考场的登记文件放在考场文件夹之外。如果沙箱只让命令写工作区，计时命令会失败。2026-12-24 的一次运行因此在计时之前停了 13 分钟，参赛模型在这段时间里读了平台的源代码，这次运行得到了 `🚨 越界嫌疑`。
+- 其他有沙箱的工具也是这样。如果平台命令显示“the platform cannot write its records of this room”，请改好权限，然后重置这个考场。
 
 **工具的记忆。** Codex 的记忆功能把以前会话的摘要交给新的会话。以前的运行有可能留下这道考题的结论。
 
@@ -204,6 +206,25 @@ uv run arena board
 - **🚨 违规嫌疑**：分数有可能无效。榜单默认隐藏这些运行。
 
 全部标签和条件在 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) 的第 8.3 节。
+
+### 6.0 总分怎样算
+
+总分有四项，各 25 分。公式不向参赛模型公开。
+
+| 项目 | 用的数据 | 满分的条件 |
+|---|---|---|
+| 年化收益 | 样本外 | CTA 考题 50%，中性考题 30% |
+| 最大回撤 | 样本外 | CTA 考题不超过 -5%，中性考题不超过 -2% |
+| Sharpe | 样本外 | 3.0 |
+| 样本内外的一致性 | 样本内和样本外 | 样本外的 Sharpe 不低于样本内的 Sharpe |
+
+- 回测的结果已经扣除了手续费、滑点和资金费，所以总分没有成本的项目。
+- 一致性 = 样本外 Sharpe ÷ max(样本内 Sharpe, 1.0)，最大是 1。样本内 Sharpe 是训练段和验证段的平均值。
+- 公式改变之后，用下面的命令给全部运行重新打分。它不重新回测，几秒钟就完成：
+
+```bash
+uv run python -c "from arena.challenge import load_challenge; from arena.config import load_paths; from arena.judge.evaluate import rescore_challenge; rescore_challenge(load_challenge('crypto_cta_v1'), load_paths())"
+```
 
 ### 6.1 标的硬编码
 

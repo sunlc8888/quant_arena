@@ -69,6 +69,36 @@ def hits_of(run: dict) -> list[tuple[str, str]]:
     return sorted((hit["source"], hit["rule"]) for hit in run["scan_hits"])
 
 
+def test_a_sandbox_that_refuses_the_write_gives_a_clear_message(
+    paths: Paths,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    room = new_room(paths)
+
+    def refuse(*_arguments: object) -> None:
+        raise PermissionError(1, "Operation not permitted", str(paths.rooms_root / "c" / ".arena" / "x.json"))
+
+    # The sandbox of an AI tool does not let the command write out of the room directory.
+    with monkeypatch.context() as patch:
+        patch.setattr("arena.rooms.rooms._write_record", refuse)
+        assert in_room(patch, room, "check", "--no-backtest") == 2
+    output = capsys.readouterr()
+    text = output.out + output.err
+    assert "the platform cannot write its records of this room" in text
+    assert "this session must have full file access" in text and "Do not examine the platform" in text
+    # The message gives no path of the platform and no error trace.
+    assert str(paths.rooms_root) not in text and "Traceback" not in text
+    assert load_record(paths, room)["started_utc"] is None
+
+    # Out of a room, the error stays an error: the operator must see where it comes from.
+    monkeypatch.delenv("ARENA_ROOM", raising=False)
+    monkeypatch.setattr(cli, "_room_status", refuse)
+    monkeypatch.setattr(cli, "build_parser", lambda: type("P", (), {"parse_args": lambda _s, _a: type("A", (), {"command": "room", "handler": refuse})()})())
+    with pytest.raises(PermissionError):
+        cli.main(["room", "status", "x"])
+
+
 def test_the_time_limit_and_the_start_do_not_need_room_json(
     paths: Paths,
     monkeypatch: pytest.MonkeyPatch,

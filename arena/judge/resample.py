@@ -38,7 +38,7 @@ def score_range(
     output: BacktestOutput,
     benchmark: np.ndarray,
     metrics: dict[str, float],
-    valid_sharpe: float,
+    in_sample: float,
     *,
     low_activity: bool,
     samples: int = SAMPLES,
@@ -49,6 +49,7 @@ def score_range(
 
     ``metrics`` are the metrics of the segment. A sample replaces those that come from
     the daily equity. The others stay, for example the exposure and the number of trades.
+    ``in_sample`` is the in-sample Sharpe ratio of the run. It is the same for all the samples.
     """
     equity = output.equity["equity"].to_numpy(dtype="float64")
     days = len(equity) - 1
@@ -79,7 +80,7 @@ def score_range(
         index = ((starts[:, None] + offsets[None, :]) % days).ravel()[:days]
         path = equity[0] * np.concatenate(([1.0], np.cumprod(1.0 + returns[index])))
         sample = {**metrics, **series_metrics(path, months, benchmark[index], traded)}
-        totals[number] = score(kind, sample, valid_sharpe, low_activity=low_activity)["total"]
+        totals[number] = score(kind, sample, in_sample, low_activity=low_activity)["total"]
     tail = (1.0 - LEVEL) / 2.0
     low, median, high = np.quantile(totals, [tail, 0.5, 1.0 - tail])
     record.update(low=round(float(low), 4), median=round(float(median), 4), high=round(float(high), 4))

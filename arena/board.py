@@ -67,14 +67,10 @@ METRIC_NAMES = {
 }
 PERCENT_METRICS = {"total_return", "annual_return", "max_drawdown", "profitable_months", "net_exposure", "gross_exposure", "time_in_market"}
 SCORE_NAMES = {
-    "sharpe": "Sharpe（25）",
-    "calmar": "Calmar（15）",
-    "max_drawdown": "最大回撤（12）",
-    "sortino": "Sortino（8）",
-    "sharpe_retention": "Sharpe 保持率（12）",
-    "profitable_months": "盈利月占比（8）",
-    "profit_per_turnover": "单位换手净收益（10）",
-    "purity": "纯度（10）",
+    "annual_return": "样本外年化收益（25）",
+    "max_drawdown": "样本外最大回撤（25）",
+    "sharpe": "样本外 Sharpe（25）",
+    "consistency": "样本内外的一致性（25）",
 }
 
 
@@ -347,7 +343,7 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
             )
             st.dataframe(items, hide_index=True, column_config={"得分": st.column_config.NumberColumn(format="%.2f")})
             if score.get("low_activity"):
-                st.caption("这次运行有“低活跃度”标签，所以“最大回撤”和“纯度”两项得 0 分。")
+                st.caption("这次运行有“低活跃度”标签，所以“最大回撤”这一项得 0 分。")
 
         audit = metrics.get("audit") or {}
         if audit:

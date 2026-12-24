@@ -1,27 +1,27 @@
-"""The score of a run: four dimensions, 100 points in total.
+"""The score of a run: four items of 25 points each, 100 points in total.
 
-The score uses only the out-of-sample metrics, and the validation Sharpe ratio for the
-retention. The contestant models do not see this formula. If the formula changes,
-increase SCORING_VERSION. The saved equity and fills let the platform calculate the score
-again without a new backtest.
+The operator set the four items on 2026-12-24: the return, the drawdown, the Sharpe
+ratio, and the agreement between the in-sample results and the out-of-sample results.
+The first three use only the out-of-sample segment. The score has no item for the
+trading cost: the results of a backtest are net of all costs already.
+
+The contestant models do not see this formula. If the formula changes, increase
+SCORING_VERSION. The saved equity lets the platform calculate the score again without
+a new backtest.
 """
 
 from __future__ import annotations
 
 import math
 
-SCORING_VERSION = 3
+SCORING_VERSION = 4
 
 # (points, lower limit, upper limit). A value at the lower limit or below gets 0 points.
 SHARPE = (25.0, -0.5, 3.0)
-CALMAR = (15.0, 0.0, 4.0)
-MAX_DRAWDOWN = {"neutral": (12.0, -0.25, -0.02), "cta": (12.0, -0.40, -0.05)}
-SORTINO = (8.0, 0.0, 4.0)
-RETENTION = (12.0, 0.2, 1.0)
-PROFITABLE_MONTHS = (8.0, 0.3, 0.75)
-PROFIT_PER_TURNOVER = (10.0, 0.0, 25.0)  # basis points
-NEUTRAL_PURITY = (10.0, 0.0, 0.20)  # 0.20 - |beta|
-CTA_PURITY = (10.0, 1.0, 1.6)  # profit factor of the daily profit and loss
+# The annual return. A market-neutral strategy has less risk, thus its range is smaller.
+ANNUAL_RETURN = {"neutral": (25.0, 0.0, 0.30), "cta": (25.0, 0.0, 0.50)}
+MAX_DRAWDOWN = {"neutral": (25.0, -0.25, -0.02), "cta": (25.0, -0.40, -0.05)}
+CONSISTENCY = (25.0, 0.0, 1.0)
 
 
 def norm(value: float, low: float, high: float) -> float:
@@ -43,55 +43,54 @@ def _points(value: float, rule: tuple[float, float, float]) -> float:
     return points * norm(value, low, high)
 
 
-def sharpe_retention(test_sharpe: float, valid_sharpe: float) -> float:
-    """Return the out-of-sample Sharpe ratio divided by max(validation Sharpe ratio, 1.0).
+def in_sample_sharpe(train_sharpe: float, valid_sharpe: float) -> float:
+    """Return the mean of the Sharpe ratios of the two in-sample segments.
 
-    The result is 0 if the out-of-sample Sharpe ratio is zero, negative, or not a number.
+    A Sharpe ratio that has no defined value counts as 0.
+    """
+    train = train_sharpe if math.isfinite(train_sharpe) else 0.0
+    valid = valid_sharpe if math.isfinite(valid_sharpe) else 0.0
+    return (train + valid) / 2.0
+
+
+def consistency(test_sharpe: float, in_sample: float) -> float:
+    """Return how much of the in-sample Sharpe ratio the out-of-sample segment keeps, from 0 to 1.
+
+    The value is the out-of-sample Sharpe ratio divided by max(in-sample Sharpe ratio, 1.0).
+    The divisor is not less than 1.0: a strategy that is weak in the two periods does
+    not get the points for that agreement. A result above 1 counts as 1. The value is 0
+    if the out-of-sample Sharpe ratio is zero, negative, or not a number.
     """
     if not math.isfinite(test_sharpe) or test_sharpe <= 0:
         return 0.0
-    valid = valid_sharpe if math.isfinite(valid_sharpe) else 0.0
-    return test_sharpe / max(valid, 1.0)
+    base = in_sample if math.isfinite(in_sample) else 0.0
+    return min(1.0, test_sharpe / max(base, 1.0))
 
 
-def score(kind: str, test: dict[str, float], valid_sharpe: float, low_activity: bool = False) -> dict[str, object]:
-    """Return the points of each item, the points of each dimension, and the total.
+def score(kind: str, test: dict[str, float], in_sample: float, low_activity: bool = False) -> dict[str, object]:
+    """Return the points of each item and the total.
 
-    ``test`` is the metrics of the out-of-sample segment.
+    ``test`` is the metrics of the out-of-sample segment. ``in_sample`` is the result of
+    ``in_sample_sharpe`` for the train segment and the validation segment.
 
-    A run with low activity gets no points for the maximum drawdown and for the purity.
-    Without this rule, a strategy that does nothing gets the full points of these two
-    items, because it has no drawdown and a beta of zero.
+    A run with low activity gets no points for the maximum drawdown. Without this rule,
+    a strategy that does nothing gets the full points of that item, because it has no
+    drawdown.
     """
-    retention = sharpe_retention(test["sharpe"], valid_sharpe)
-    if kind == "neutral":
-        purity = _points(NEUTRAL_PURITY[2] - abs(test["beta"]), NEUTRAL_PURITY)
-    else:
-        purity = _points(test["profit_factor"], CTA_PURITY)
+    kept = consistency(test["sharpe"], in_sample)
     items = {
-        "sharpe": _points(test["sharpe"], SHARPE),
-        "calmar": _points(test["calmar"], CALMAR),
+        "annual_return": _points(test["annual_return"], ANNUAL_RETURN[kind]),
         "max_drawdown": _points(test["max_drawdown"], MAX_DRAWDOWN[kind]),
-        "sortino": _points(test["sortino"], SORTINO),
-        "sharpe_retention": _points(retention, RETENTION),
-        "profitable_months": _points(test["profitable_months"], PROFITABLE_MONTHS),
-        "profit_per_turnover": _points(test["profit_per_turnover_bps"], PROFIT_PER_TURNOVER),
-        "purity": purity,
+        "sharpe": _points(test["sharpe"], SHARPE),
+        "consistency": _points(kept, CONSISTENCY),
     }
     if low_activity:
         items["max_drawdown"] = 0.0
-        items["purity"] = 0.0
-    dimensions = {
-        "risk_adjusted_return": items["sharpe"] + items["calmar"],
-        "drawdown_control": items["max_drawdown"] + items["sortino"],
-        "stability": items["sharpe_retention"] + items["profitable_months"],
-        "live_quality": items["profit_per_turnover"] + items["purity"],
-    }
     return {
         "scoring_version": SCORING_VERSION,
         "total": round(sum(items.values()), 4),
-        "dimensions": {name: round(value, 4) for name, value in dimensions.items()},
         "items": {name: round(value, 4) for name, value in items.items()},
-        "sharpe_retention_ratio": round(retention, 6),
+        "consistency_ratio": round(kept, 6),
+        "in_sample_sharpe": round(in_sample, 6) if math.isfinite(in_sample) else None,
         "low_activity": low_activity,
     }

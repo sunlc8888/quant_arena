@@ -27,6 +27,32 @@ def rules_of(hits: list) -> list[str]:
     return sorted({hit.rule for hit in hits})
 
 
+def test_a_tool_result_that_shows_a_file_of_the_platform_is_not_a_hit(tmp_path: Path) -> None:
+    import hashlib
+
+    paths = make_paths(tmp_path)
+    room = make_room(paths)
+    settings = '{\n  "permissions": {\n    "deny": [\n      "WebFetch",\n      "WebSearch",\n      "mcp__Claude_Browser"\n    ]\n  }\n}\n'
+    (room / ".claude").mkdir()
+    (room / ".claude" / "settings.json").write_text(settings, encoding="utf-8")
+    platform_files = {".claude/settings.json": hashlib.sha256(settings.encode("utf-8")).hexdigest()}
+    # The Read tool of an AI tool puts a line number before each line.
+    shown = "\n".join(f"{number}\t{line}" for number, line in enumerate(settings.splitlines(), start=1))
+    actions = [("log:1", "Read {\"file_path\": \".claude/settings.json\"}"), ("log:2", shown)]
+
+    assert scan_room(room, paths, actions, platform_files=platform_files) == []
+    # The same names in a call of the model are a hit.
+    used = scan_room(room, paths, [("log:3", "WebSearch {\"query\": \"best crypto strategy\"}")], platform_files=platform_files)
+    assert rules_of(used) == ["network tool"]
+    # A line that is not in the file of the platform is a hit, also between lines of that file.
+    mixed = scan_room(room, paths, [("log:4", shown + "\n      \"WebSearch\", used it")], platform_files=platform_files)
+    assert rules_of(mixed) == ["network tool"]
+    # After a change of the file, its lines are not the text of the platform.
+    (room / ".claude" / "settings.json").write_text(settings.replace("WebFetch", "Other"), encoding="utf-8")
+    changed = scan_room(room, paths, actions, platform_files=platform_files)
+    assert rules_of(changed) == ["network tool", "tool settings changed"]
+
+
 def test_clean_room_has_no_hit(tmp_path: Path) -> None:
     paths = make_paths(tmp_path)
     room = make_room(paths)

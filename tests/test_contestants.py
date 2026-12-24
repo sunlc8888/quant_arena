@@ -17,13 +17,14 @@ def test_the_contestants_of_the_repository() -> None:
     prices = load_prices()
     tokens = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 0}
 
-    assert len(contestants) == 17
-    # All the contestants use the level xhigh, but one: the highest level of Gemini Carbon in its tool is high.
+    assert len(contestants) == 21
+    # All the contestants use the level xhigh, but three. Their tools do not have that level.
     efforts = {contestant.name: contestant.effort for contestant in contestants.values()}
-    assert efforts.pop("gemini-carbon") == "high"
+    for name in ("gemini-carbon", "kimi-k3.1-pro", "glm-5.4"):
+        assert efforts.pop(name) == "high", name
     assert set(efforts.values()) == {"xhigh"}
-    # The names give 17 different room directories.
-    assert len({room_name(c.tool, c.model, 1, c.name) for c in contestants.values()}) == 17
+    # The names give 21 different room directories.
+    assert len({room_name(c.tool, c.model, 1, c.name) for c in contestants.values()}) == 21
     for contestant in contestants.values():
         if contestant.local:
             # A model on this machine has no cost.

@@ -110,11 +110,47 @@ def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[tuple[
     return rules
 
 
-def scan_text(source: str, text: str, rules: Iterable[tuple[str, re.Pattern[str]]]) -> list[Hit]:
-    """Return the hits in one text."""
+# A tool that shows a file puts the line number before each line, for example "12\t" or "12→".
+LINE_NUMBER = re.compile(r"^\s*\d+\s*(?:\t|→|:|\|)\s?")
+
+
+def _plain(line: str) -> str:
+    """Return a line without its line number and without the spaces at its two ends."""
+    return LINE_NUMBER.sub("", line, count=1).strip()
+
+
+def platform_lines(room: Path, platform_files: dict[str, str]) -> frozenset[str]:
+    """Return the lines of the files that the platform wrote into a room.
+
+    A contestant model can show such a file, for example the settings file with the
+    list of the tools that the platform removed. These lines are the text of the
+    platform, not an action of the model. A file that is not the one that the platform
+    wrote gives no lines.
+    """
+    lines: set[str] = set()
+    for name, digest in platform_files.items():
+        path = room / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() == digest:
+            lines.update(line.strip() for line in data.decode("utf-8", errors="replace").splitlines())
+    lines.discard("")
+    return frozenset(lines)
+
+
+def scan_text(
+    source: str,
+    text: str,
+    rules: Iterable[tuple[str, re.Pattern[str]]],
+    ignore: frozenset[str] = frozenset(),
+) -> list[Hit]:
+    """Return the hits in one text. A line whose text is in ``ignore`` gives no hit."""
     rules = list(rules)
     hits = []
     for number, line in enumerate(text.splitlines(), start=1):
+        if ignore and _plain(line) in ignore:
+            continue
         for rule, pattern in rules:
             if pattern.search(line):
                 hits.append(Hit(source, number, rule, line.strip()[:200]))
@@ -165,6 +201,8 @@ def scan_room(
             continue
         rules = general if path.suffix.lower() in DOCUMENT_SUFFIXES else everything
         hits.extend(scan_text(relative, text, rules))
+    # A tool result can show a file of the platform. The lines of such a file are not an action of the model.
+    own_lines = platform_lines(room, platform_files)
     for name, text in session_actions:
-        hits.extend(scan_text(name, text, everything))
+        hits.extend(scan_text(name, text, everything, own_lines))
     return hits

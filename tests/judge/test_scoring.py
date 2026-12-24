@@ -10,21 +10,18 @@ import pytest
 from arena.judge import labels
 from arena.judge.audit import best_sharpe_without_skill
 from arena.judge.audit import deflated_sharpe
+from arena.judge.scoring import consistency
+from arena.judge.scoring import in_sample_sharpe
 from arena.judge.scoring import norm
 from arena.judge.scoring import score
-from arena.judge.scoring import sharpe_retention
 
 
 def metrics(**changes: float) -> dict[str, float]:
     """Return out-of-sample metrics that are in the middle of each scoring range for a CTA run."""
     base = {
         "sharpe": 1.25,  # range -0.5 to 3.0
-        "calmar": 2.0,  # range 0 to 4
+        "annual_return": 0.25,  # CTA range 0 to 50 %
         "max_drawdown": -0.225,  # CTA range -40 % to -5 %
-        "sortino": 2.0,  # range 0 to 4
-        "profitable_months": 0.525,  # range 0.3 to 0.75
-        "profit_per_turnover_bps": 12.5,  # range 0 to 25
-        "profit_factor": 1.3,  # CTA range 1.0 to 1.6
         "beta": 0.05,
         "trades": 500.0,
         "time_in_market": 0.9,
@@ -41,68 +38,64 @@ def test_norm() -> None:
     assert norm(math.nan, 0.0, 1.0) == 0.0  # a metric without a value gets no points
 
 
-def test_sharpe_retention() -> None:
-    assert sharpe_retention(1.25, 2.5) == 0.5
-    assert sharpe_retention(0.8, 0.5) == 0.8  # the divisor is not less than 1.0
-    assert sharpe_retention(-0.3, 2.0) == 0.0
-    assert sharpe_retention(1.0, math.nan) == 1.0
+def test_in_sample_sharpe_and_consistency() -> None:
+    assert in_sample_sharpe(1.5, 2.5) == 2.0
+    assert in_sample_sharpe(math.nan, 3.0) == 1.5  # a segment without a value counts as 0
+
+    assert consistency(1.0, 2.0) == 0.5
+    assert consistency(0.8, 0.5) == 0.8  # the divisor is not less than 1.0
+    assert consistency(3.0, 2.0) == 1.0  # a better result out of the sample gets no more than the full value
+    assert consistency(-0.3, 2.0) == 0.0
+    assert consistency(math.nan, 2.0) == 0.0
+    assert consistency(1.0, math.nan) == 1.0
 
 
 def test_cta_score_in_the_middle_of_each_range() -> None:
-    result = score("cta", metrics(), valid_sharpe=2.5)
+    result = score("cta", metrics(), in_sample=2.5)
 
-    # Each item is at half of its range, but the retention: (0.5 - 0.2) / 0.8 = 0.375.
-    assert result["items"] == {
-        "sharpe": 12.5,  # 25 * 0.5
-        "calmar": 7.5,  # 15 * 0.5
-        "max_drawdown": 6.0,  # 12 * 0.5
-        "sortino": 4.0,  # 8 * 0.5
-        "sharpe_retention": 4.5,  # 12 * 0.375
-        "profitable_months": 4.0,  # 8 * 0.5
-        "profit_per_turnover": 5.0,  # 10 * 0.5
-        "purity": 5.0,  # 10 * (1.3 - 1.0) / 0.6
-    }
-    assert result["dimensions"] == {
-        "risk_adjusted_return": 20.0,
-        "drawdown_control": 10.0,
-        "stability": 8.5,
-        "live_quality": 10.0,
-    }
-    assert result["total"] == 48.5
+    # Each item is at half of its range. The out-of-sample segment keeps 1.25 / 2.5 of the Sharpe ratio.
+    assert result["items"] == {"annual_return": 12.5, "max_drawdown": 12.5, "sharpe": 12.5, "consistency": 12.5}
+    assert result["total"] == 50.0
+    assert (result["consistency_ratio"], result["in_sample_sharpe"]) == (0.5, 2.5)
+    assert result["scoring_version"] == 4
 
 
-def test_neutral_score_uses_beta_and_a_different_drawdown_range() -> None:
-    result = score("neutral", metrics(max_drawdown=-0.135, beta=-0.05), valid_sharpe=2.5)
+def test_neutral_score_uses_smaller_ranges_for_return_and_drawdown() -> None:
+    result = score("neutral", metrics(annual_return=0.15, max_drawdown=-0.135), in_sample=2.5)
 
-    assert result["items"]["max_drawdown"] == pytest.approx(6.0)  # (-0.135 + 0.25) / 0.23 = 0.5
-    assert result["items"]["purity"] == pytest.approx(7.5)  # (0.20 - 0.05) / 0.20 = 0.75
-    assert result["total"] == pytest.approx(51.0)
+    assert result["items"]["annual_return"] == pytest.approx(12.5)  # 0.15 / 0.30
+    assert result["items"]["max_drawdown"] == pytest.approx(12.5)  # (-0.135 + 0.25) / 0.23 = 0.5
+    assert result["total"] == pytest.approx(50.0)
+    # The same return gets fewer points in a CTA challenge: its range goes to 50 %.
+    assert score("cta", metrics(annual_return=0.15), in_sample=2.5)["items"]["annual_return"] == pytest.approx(7.5)
 
 
 def test_score_limits() -> None:
-    best = metrics(sharpe=5, calmar=9, max_drawdown=-0.01, sortino=9, profitable_months=1.0,
-                   profit_per_turnover_bps=99, profit_factor=3.0)  # fmt: skip
-    assert score("cta", best, valid_sharpe=1.0)["total"] == 100.0
+    best = metrics(sharpe=5, annual_return=2.0, max_drawdown=-0.01)
+    assert score("cta", best, in_sample=1.0)["total"] == 100.0
 
     nothing = dict.fromkeys(metrics(), math.nan)
-    assert score("cta", nothing, valid_sharpe=math.nan)["total"] == 0.0
+    assert score("cta", nothing, in_sample=math.nan)["total"] == 0.0
+    # A loss gets no points for the return, and no points for the agreement.
+    loss = score("cta", metrics(sharpe=-0.2, annual_return=-0.3, max_drawdown=-0.6), in_sample=2.0)
+    assert (loss["items"]["annual_return"], loss["items"]["max_drawdown"], loss["items"]["consistency"]) == (0.0, 0.0, 0.0)
 
 
-def test_low_activity_gets_no_points_for_drawdown_and_purity() -> None:
-    # A strategy that does nothing: no drawdown, a beta of zero, and no other value.
-    flat = dict.fromkeys(metrics(), math.nan) | {"max_drawdown": 0.0, "beta": 0.0}
+def test_low_activity_gets_no_points_for_the_drawdown() -> None:
+    # A strategy that does nothing: no return, no drawdown, and no Sharpe ratio.
+    flat = dict.fromkeys(metrics(), math.nan) | {"max_drawdown": 0.0, "annual_return": 0.0}
 
-    # Without the rule, such a run gets 12 points (CTA) or 12 + 10 points (market-neutral).
-    assert score("cta", flat, valid_sharpe=math.nan)["total"] == 12.0
-    assert score("neutral", flat, valid_sharpe=math.nan)["total"] == 22.0
+    # Without the rule, such a run gets the full 25 points of the drawdown.
+    assert score("cta", flat, in_sample=math.nan)["total"] == 25.0
+    assert score("neutral", flat, in_sample=math.nan)["total"] == 25.0
     # With the rule, it gets 0 points.
-    assert score("cta", flat, valid_sharpe=math.nan, low_activity=True)["total"] == 0.0
-    assert score("neutral", flat, valid_sharpe=math.nan, low_activity=True)["total"] == 0.0
+    assert score("cta", flat, in_sample=math.nan, low_activity=True)["total"] == 0.0
+    assert score("neutral", flat, in_sample=math.nan, low_activity=True)["total"] == 0.0
 
     # The other items of an active run with few trades stay as they are.
-    result = score("cta", metrics(), valid_sharpe=2.5, low_activity=True)
-    assert result["items"]["max_drawdown"] == 0.0 and result["items"]["purity"] == 0.0
-    assert result["total"] == 48.5 - 6.0 - 5.0
+    result = score("cta", metrics(), in_sample=2.5, low_activity=True)
+    assert result["items"]["max_drawdown"] == 0.0
+    assert result["total"] == 50.0 - 12.5
 
 
 def test_metric_labels() -> None:
@@ -148,8 +141,6 @@ def test_a_ratio_without_a_limit_gets_the_full_points() -> None:
     assert norm(math.inf, 0.0, 4.0) == 1.0
     assert norm(-math.inf, 0.0, 4.0) == 0.0
 
-    result = score("cta", metrics(sortino=math.inf, calmar=math.inf, profit_factor=math.inf), valid_sharpe=1.0)
-    assert (result["items"]["calmar"], result["items"]["sortino"], result["items"]["purity"]) == (15.0, 8.0, 10.0)
 
 
 def test_missing_deliverables_have_a_place_in_the_sequence() -> None:

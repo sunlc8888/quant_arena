@@ -610,7 +610,19 @@ def main(argv: list[str] | None = None) -> int:
             _log(f"ERROR: this command is not available in a room. Use: {', '.join(ROOM_COMMANDS)}.")
             return 2
         os.chdir(room)
-    return args.handler(args)
+    try:
+        return args.handler(args)
+    except PermissionError:
+        if not room:
+            raise
+        # The platform keeps its records of a room out of the room directory. A sandbox of
+        # an AI tool can refuse that write. Without this message, the contestant model gets
+        # an error trace with the paths of the platform, and it starts to examine the platform.
+        _log("ERROR: the platform cannot write its records of this room.")
+        _log("       The AI tool does not let this command write files out of the room directory.")
+        _log("       Stop now and tell the operator: this session must have full file access.")
+        _log("       Do not examine the platform, and do not start the task. The time of the room did not start.")
+        return 2
 
 
 if __name__ == "__main__":

@@ -46,7 +46,8 @@ def harness_records(cwd: str) -> list[dict]:
 
     return [
         {"type": "session", "version": 4, "id": "session-abc", "createdAt": T0, "cwd": cwd, "delegationDepth": 0},
-        {"type": "request/header", "seq": 1, "time": T0 + 1000, "data": {"header": {"tools": [{"name": "web_fetch"}]}}},
+        {"type": "request/header", "seq": 1, "time": T0 + 1000,
+         "data": {"header": {"tools": [{"name": "web_fetch"}], "config": {"model": "deepseek-flash", "reasoningEffort": "xhigh"}}}},
         call(2, "deepseek-flash", {"inputTokens": 1000, "outputTokens": 100, "totalTokens": 1100}),
         {"type": "tool/call", "seq": 3, "time": T0 + 3000,
          "data": {"name": "run_code", "callId": "c1", "arguments": json.dumps({"code": "await tools.bash({command: './arena backtest'})"})}},
@@ -97,6 +98,7 @@ def test_deepseek_harness_log(tmp_path: Path) -> None:
     assert summary.format == "deepseek-harness"
     assert summary.cwds == ["/rooms/c"]
     assert summary.models == ["deepseek-flash", "small-model"]
+    assert summary.efforts_by_model == {"deepseek-flash": ["xhigh"]}  # from the settings of the request
     # Three calls of a model. One tool call of the model: the call from its code is an action only.
     assert (summary.api_calls, summary.tool_calls) == (3, 1)
     # The input count of this tool does not contain the tokens from the cache.
