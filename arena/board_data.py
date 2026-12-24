@@ -68,6 +68,8 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
         telemetry = run.get("telemetry") or {}
         tokens = telemetry.get("tokens") or {}
         run_labels = run.get("labels") or []
+        score_range = metrics.get("score_range") or {}
+        audit = metrics.get("audit") or {}
         rows.append(
             {
                 "name": run["name"],
@@ -76,6 +78,8 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
                 "baseline": bool(run.get("baseline")),
                 "evaluated": bool(run.get("evaluated")),
                 "score": as_number((metrics.get("score") or {}).get("total")),
+                "score_low": as_number(score_range.get("low")),
+                "score_high": as_number(score_range.get("high")),
                 "labels": "  ".join(run_labels),
                 "alarm": any(labels.is_alarm(label) for label in run_labels),
                 "test_return": as_number(test.get("total_return")),
@@ -87,12 +91,16 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
                 "backtest_min": as_number(run.get("backtest_seconds")) / 60.0,
                 "backtests": as_number(run.get("backtests")),
                 "cost_usd": as_number(telemetry.get("equivalent_cost_usd")),
-                "tokens": float(sum(tokens.values())) if tokens else math.nan,
+                # A log without token counts gives zero. Zero tokens is not a real value.
+                "tokens": float(sum(tokens.values())) if tokens and sum(tokens.values()) else math.nan,
+                "top_instrument": audit.get("top_instrument") or "",
+                "top_instrument_share": as_number(audit.get("top_instrument_share")),
             },
         )
     columns = [
-        "name", "participant", "run", "baseline", "evaluated", "score", "labels", "alarm", "test_return",
-        "test_sharpe", "test_max_drawdown", "valid_sharpe", "objective", "duration_min", "backtest_min", "backtests", "cost_usd", "tokens",
+        "name", "participant", "run", "baseline", "evaluated", "score", "score_low", "score_high", "labels", "alarm",
+        "test_return", "test_sharpe", "test_max_drawdown", "valid_sharpe", "objective", "duration_min", "backtest_min",
+        "backtests", "cost_usd", "tokens", "top_instrument", "top_instrument_share",
     ]  # fmt: skip
     return pd.DataFrame(rows, columns=columns)
 
@@ -106,6 +114,33 @@ def participant_table(table: pd.DataFrame) -> pd.DataFrame:
     grouped = own.groupby("participant", sort=True)["score"]
     result = grouped.agg(runs="count", mean="mean", lowest="min", highest="max").reset_index()
     return result.sort_values("mean", ascending=False, ignore_index=True)
+
+
+def win_probability(runs: list[dict], names: list[str]) -> pd.DataFrame:
+    """Return, for each pair of runs, the part of the resamples in which the first run has the higher score.
+
+    The evaluation gives all the runs of a challenge the same samples of out-of-sample
+    days. Thus the two scores of one sample are a pair. A sample with equal scores
+    counts as a half. A value near 0.5 shows that the sequence of the two runs can be luck.
+    The table has a row and a column for each run that has the scores of its samples.
+    """
+    by_name = {run["name"]: run for run in runs}
+    scores: dict[str, list[float]] = {}
+    for name in names:
+        values = ((by_name.get(name, {}).get("metrics") or {}).get("score_range") or {}).get("scores")
+        if isinstance(values, list) and values and all(isinstance(value, (int, float)) for value in values):
+            scores[name] = values
+    # Only runs with the same number of samples have the same samples.
+    sizes = [len(values) for values in scores.values()]
+    usable = [name for name, values in scores.items() if len(values) == max(sizes, default=0)]
+    table = pd.DataFrame(index=usable, columns=usable, dtype="float64")
+    for first in usable:
+        for second in usable:
+            if first != second:
+                pairs = list(zip(scores[first], scores[second], strict=True))
+                wins = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a, b in pairs)
+                table.loc[first, second] = wins / len(pairs)
+    return table
 
 
 def load_equity(directory: Path, segment: str) -> pd.DataFrame | None:

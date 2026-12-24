@@ -22,6 +22,7 @@ from arena.board_data import load_runs
 from arena.board_data import participant_table
 from arena.board_data import read_text
 from arena.board_data import runs_table
+from arena.board_data import win_probability
 from arena.config import load_paths
 
 # Categorical colors in a fixed sequence, for a light and for a dark chart surface.
@@ -168,8 +169,12 @@ def board_view(table: pd.DataFrame) -> None:
     rows.insert(0, "kind", rows["baseline"].map({True: "基准", False: "参赛"}))
     rows["test_return"] *= 100
     rows["test_max_drawdown"] *= 100
+    rows["score_range"] = [
+        f"{low:.1f} – {high:.1f}" if math.isfinite(low) and math.isfinite(high) else "—"
+        for low, high in zip(rows["score_low"], rows["score_high"], strict=True)
+    ]
     shown = rows[
-        ["kind", "name", "score", "labels", "test_return", "test_sharpe", "test_max_drawdown", "valid_sharpe",
+        ["kind", "name", "score", "score_range", "labels", "test_return", "test_sharpe", "test_max_drawdown", "valid_sharpe",
          "objective", "duration_min", "backtests", "cost_usd"]
     ]  # fmt: skip
     st.dataframe(
@@ -179,6 +184,7 @@ def board_view(table: pd.DataFrame) -> None:
             "kind": "类型",
             "name": "运行",
             "score": st.column_config.NumberColumn("总分", format="%.2f"),
+            "score_range": "总分的范围（90%）",
             "labels": "标签",
             "test_return": st.column_config.NumberColumn("样本外收益", format="%.2f%%"),
             "test_sharpe": st.column_config.NumberColumn("样本外 Sharpe", format="%.2f"),
@@ -190,7 +196,10 @@ def board_view(table: pd.DataFrame) -> None:
             "cost_usd": st.column_config.NumberColumn("等效成本（USD）", format="%.2f"),
         },
     )
-    st.caption("总分只用样本外数据。等效成本是 Token 数量乘以公开目录价，它不是真实的账单。")
+    st.caption(
+        "总分只用样本外数据。总分的范围来自对样本外日收益的 2000 次重采样：90% 的样本落在这个范围里。"
+        "两次运行的范围重叠很多时，它们的差别有可能只是运气。等效成本是 Token 数量乘以公开目录价，它不是真实的账单。",
+    )
 
 
 def compare_view(table: pd.DataFrame, runs: list[dict]) -> None:
@@ -224,6 +233,18 @@ def compare_view(table: pd.DataFrame, runs: list[dict]) -> None:
     with st.expander("数据表"):
         st.dataframe(curves.pivot(index="ts", columns="run", values="equity_index"), width="stretch")
 
+    chances = win_probability(runs, selected)
+    if len(chances) >= 2:
+        st.markdown("**成对比较：行的总分高于列的总分的概率**")
+        st.dataframe(
+            chances * 100,
+            column_config={name: st.column_config.NumberColumn(format="%.0f%%") for name in chances.columns},
+        )
+        st.caption(
+            "终审给一道考题的全部运行相同的 2000 组样本外日期。这个表显示：在多少组里，行的总分高于列的总分。"
+            "接近 50% 表示两次运行的先后有可能只是运气。高于 95% 或低于 5% 表示差别是稳定的。",
+        )
+
 
 def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
     st.subheader("详情")
@@ -240,6 +261,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
     tiles[1].metric("样本外 Sharpe", text_number(row["test_sharpe"], ".2f"))
     tiles[2].metric("样本外收益", text_number(row["test_return"], "+.2%"))
     tiles[3].metric("最大回撤", text_number(row["test_max_drawdown"], ".2%"))
+    if math.isfinite(row["score_low"]) and math.isfinite(row["score_high"]):
+        st.caption(f"总分的范围（90%）：{row['score_low']:.1f} 到 {row['score_high']:.1f}。它来自对样本外日收益的重采样。")
 
     st.markdown("**标签和依据**")
     st.text("  ".join(run.get("labels") or ["（没有标签）"]))
@@ -274,7 +297,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 f"累计回测时长：{text_number(row['backtest_min'], '.1f')} 分钟",
                 f"第一条消息到计时开始：{text_number(as_number(telemetry.get('lead_seconds')), '.0f')} 秒",
                 f"模型调用次数：{telemetry.get('api_calls', '—')}",
-                "Token：" + ("、".join(f"{kind} {count:,}" for kind, count in tokens.items()) if tokens else "unavailable"),
+                "Token："
+                + ("、".join(f"{kind} {count:,}" for kind, count in tokens.items()) if tokens and sum(tokens.values()) else "日志里没有"),
                 f"等效成本：{text_number(row['cost_usd'], '.2f')} USD",
                 f"实际运行的模型：{', '.join(telemetry.get('models') or []) or '—'}",
             ]
@@ -317,6 +341,8 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 ("参赛模型自报的试验次数（未验证）", audit.get("trials_reported"), ".0f"),
                 ("两倍成本下验证段 Sharpe 的保留率", audit.get("double_cost_sharpe_retention"), ".2f"),
                 ("期末未平仓头寸的浮盈占比", audit.get("unrealized_share_of_profit"), ".2%"),
+                ("盈亏最大的标的占各标的盈亏绝对值之和的比例", audit.get("top_instrument_share"), ".1%"),
+                ("去掉这个标的之后的盈亏（USDT）", audit.get("profit_without_top"), ",.2f"),
             ]
             st.dataframe(
                 pd.DataFrame(
@@ -327,6 +353,27 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
                 ),
                 hide_index=True,
             )
+            by_instrument = pd.DataFrame(audit.get("instrument_profit") or [])
+            if not by_instrument.empty:
+                st.caption(f"盈亏最大的标的：{audit.get('top_instrument') or '—'}。下面的表显示每个标的在样本外段贡献的盈亏。")
+                with st.expander("每个标的的盈亏"):
+                    by_instrument = by_instrument.rename(
+                        columns={
+                            "symbol": "标的",
+                            "net_profit": "净盈亏",
+                            "price_profit": "价格盈亏",
+                            "fees": "手续费",
+                            "funding_cost": "资金费",
+                        },
+                    )
+                    st.dataframe(
+                        by_instrument[["标的", "净盈亏", "价格盈亏", "手续费", "资金费"]],
+                        hide_index=True,
+                        column_config={
+                            name: st.column_config.NumberColumn(format="%.2f") for name in ("净盈亏", "价格盈亏", "手续费", "资金费")
+                        },
+                    )
+                    st.caption("净盈亏 = 价格盈亏 - 手续费 - 资金费。单位是 USDT。资金费是正数时，它是成本。")
             if not monthly.empty:
                 with st.expander("逐月收益"):
                     monthly = monthly.rename(columns={"month": "月份", "return": "策略", "benchmark": "基准"})

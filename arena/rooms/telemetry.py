@@ -1,8 +1,11 @@
 """Read the local session logs of an AI tool: tokens, cost, and the actions of the model.
 
-Three formats are known: Claude Code, Codex, and Antigravity (the Gemini models). The
-platform reads the logs after a run. It does not follow a run in real time. A tool
-without a known log gets "unavailable".
+Five formats are known: Claude Code, Codex, Antigravity (the Gemini models), Cursor,
+and DeepSeek Harness. The platform reads the logs after a run. It does not follow a
+run in real time. A tool without a known log gets "unavailable".
+
+A Cursor log has no token counts, no model name, and no times. It gives only the
+actions of the model.
 
 The scan for access out of the limits of a room reads only the actions of the model
 (its tool calls and their results). A raw log also contains the system prompt and the
@@ -30,13 +33,17 @@ PRICES_FILE = REPO_ROOT / "models.yaml"
 TOKEN_KINDS = ("input", "cache_read", "cache_write", "cache_write_1h", "output")
 # The record types of an Antigravity session log.
 ANTIGRAVITY_TYPES = ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE")
+# A DeepSeek Harness session log is a compressed file with this suffix.
+COMPRESSED_SUFFIX = ".zstd"
+# Text that the developer message of a Codex session contains when the memory of the tool is on.
+CODEX_MEMORY = re.compile(r"\.codex/memories\b|\bmemory_summary\b")
 
 
 @dataclass
 class SessionSummary:
     """What the session logs of one run contain."""
 
-    format: str  # "claude-code", "codex", or "antigravity"
+    format: str  # "claude-code", "codex", "antigravity", "cursor", or "deepseek-harness"
     files: list[str] = field(default_factory=list)
     models: list[str] = field(default_factory=list)
     cwds: list[str] = field(default_factory=list)
@@ -51,25 +58,54 @@ class SessionSummary:
     last_utc: str | None = None
     # (source, text) for each tool call of the model and for each tool result.
     actions: list[tuple[str, str]] = field(default_factory=list)
+    # The records in which the AI tool gave its memory of earlier sessions to the model.
+    tool_memory: list[str] = field(default_factory=list)
+
+
+def _compressed_lines(path: Path) -> Iterator[str]:
+    """Give the text lines of a compressed log file. A damaged end of the file stops the lines."""
+    import pyarrow as pa
+
+    pending = b""
+    try:
+        with pa.OSFile(str(path)) as raw, pa.CompressedInputStream(raw, "zstd") as stream:
+            # The tool adds one compressed frame for each write. Small parts: an error at a
+            # damaged end loses only the part that the call reads.
+            while chunk := stream.read(1 << 12):
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    yield line.decode("utf-8", errors="replace")
+    except (OSError, pa.ArrowException):
+        # The AI tool possibly did not complete the file. Use the lines up to this point.
+        pass
+    if pending:
+        yield pending.decode("utf-8", errors="replace")
+
+
+def _lines(path: Path) -> Iterator[str]:
+    if path.name.endswith(COMPRESSED_SUFFIX):
+        yield from _compressed_lines(path)
+        return
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        yield from handle
 
 
 def _records(path: Path) -> Iterator[tuple[int, dict]]:
     """Give the JSON records of a log file with their line numbers. The function ignores bad lines."""
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        for number, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(record, dict):
-                yield number, record
+    for number, line in enumerate(_lines(path), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict):
+            yield number, record
 
 
 def detect_format(path: Path) -> str | None:
-    """Return the format of a session log: "claude-code", "codex", or None."""
+    """Return the format of a session log, or None for a file that is not a known log."""
     # A log can start with many records of the AI tool itself. Read up to the first known record.
     for _, record in _records(path):
         kind = record.get("type")
@@ -79,6 +115,10 @@ def detect_format(path: Path) -> str | None:
             return "claude-code"
         if kind in ANTIGRAVITY_TYPES and "step_index" in record and "source" in record:
             return "antigravity"
+        if kind == "session" and "version" in record and str(record.get("id")).startswith("session-"):
+            return "deepseek-harness"
+        if kind is None and record.get("role") in ("user", "assistant") and isinstance(record.get("message"), dict):
+            return "cursor"
     return None
 
 
@@ -97,7 +137,20 @@ def _text(value: object) -> str:
     return "" if value is None else str(value)
 
 
+def _from_milliseconds(value: object) -> datetime | None:
+    """Return the time of a count of milliseconds since 1970, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000.0, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _note_time(summary: SessionSummary, stamp: object) -> None:
+    moment = _from_milliseconds(stamp)
+    if moment is not None:
+        stamp = moment.isoformat()
     if isinstance(stamp, str) and stamp:
         summary.first_utc = min(summary.first_utc or stamp, stamp)
         summary.last_utc = max(summary.last_utc or stamp, stamp)
@@ -188,6 +241,10 @@ def parse_codex(paths: list[Path]) -> SessionSummary:
             kind, sub = record.get("type"), payload.get("type")
             source = f"{path.name}:{number}"
             _note_time(summary, record.get("timestamp"))
+            if kind == "response_item" and sub == "message" and payload.get("role") == "developer":
+                # With its memory on, Codex puts a summary of earlier sessions into this message.
+                if CODEX_MEMORY.search(_text(payload.get("content"))):
+                    _add(summary.tool_memory, source)
             if kind in ("session_meta", "turn_context"):
                 _add(summary.cwds, payload.get("cwd"))
                 _add(summary.models, payload.get("model"))
@@ -269,21 +326,124 @@ def parse_antigravity(paths: list[Path]) -> SessionSummary:
     return summary
 
 
+def parse_cursor(paths: list[Path]) -> SessionSummary:
+    """Read Cursor session logs (the files below ``agent-transcripts``).
+
+    A record is one message of the user or of the model. The log has no token counts,
+    no model name, no times, and no work directory. Thus the platform cannot calculate
+    a cost for a Cursor run, and it cannot compare the model with the model of the room.
+    """
+    summary = SessionSummary("cursor")
+    for path in paths:
+        summary.files.append(path.name)
+        for number, record in _records(path):
+            role, message = record.get("role"), record.get("message")
+            if role not in ("user", "assistant") or not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            source = f"{path.name}:{number}"
+            if role == "assistant":
+                summary.api_calls += 1
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict):
+                    continue
+                if role == "assistant" and block.get("type") == "tool_use":
+                    summary.tool_calls += 1
+                    summary.actions.append((source, f"{block.get('name')} {_text(block.get('input'))}"))
+                elif block.get("type") == "tool_result":
+                    summary.actions.append((source, _text(block.get("content"))))
+    return summary
+
+
+def _block_text(content: object) -> str:
+    """Return the text blocks of a message of DeepSeek Harness. A block can also be an attached file."""
+    if isinstance(content, str):
+        return content
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(block["text"] for block in blocks if isinstance(block, dict) and isinstance(block.get("text"), str))
+
+
+def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
+    """Read DeepSeek Harness session logs (``session.v4.jsonl.zstd``).
+
+    The first record gives the work directory. An ``assistant/message`` record is one
+    call of the model, with its tokens. The input count does not contain the tokens
+    from the cache. The model can call a tool directly (``tool/call``), and the code
+    of a ``run_code`` call can call more tools (``tool/ptc-dispatch-start``).
+    """
+    summary = SessionSummary("deepseek-harness")
+    for path in paths:
+        summary.files.append(path.name)
+        for number, record in _records(path):
+            kind = record.get("type")
+            data = record.get("data") if isinstance(record.get("data"), dict) else {}
+            source = f"{path.name}:{number}"
+            if kind == "session":
+                _add(summary.cwds, record.get("cwd"))
+                _note_time(summary, record.get("createdAt"))
+                continue
+            _note_time(summary, record.get("time"))
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+            if kind in ("assistant/message", "compaction/summary"):
+                message = data.get("message") if isinstance(data.get("message"), dict) else {}
+                origin = message.get("source") if isinstance(message.get("source"), dict) else {}
+                model = origin.get("model") or data.get("model")
+                model = model if isinstance(model, str) and model else "unknown"
+                _add(summary.models, model)
+                if usage is not None:
+                    summary.api_calls += 1
+                    _count(
+                        summary,
+                        model,
+                        {
+                            "input": int(usage.get("inputTokens") or 0),
+                            "cache_read": int(usage.get("cacheReadTokens") or 0),
+                            "cache_write": int(usage.get("cacheWriteTokens") or 0),
+                            "output": int(usage.get("outputTokens") or 0),
+                        },
+                    )
+            elif kind in ("tool/call", "tool/ptc-dispatch-start"):
+                # A call from the code of run_code is an action, but it is not a call of the model.
+                summary.tool_calls += kind == "tool/call"
+                summary.actions.append((source, f"{data.get('name')} {_text(data.get('arguments'))}"))
+            elif kind == "tool/result":
+                message = data.get("message") if isinstance(data.get("message"), dict) else {}
+                summary.actions.append((source, _block_text(message.get("content"))))
+            elif kind == "tool/ptc-dispatch":
+                summary.actions.append((source, _block_text(data.get("content"))))
+    return summary
+
+
 def session_time_range(path: Path) -> tuple[datetime | None, datetime | None]:
-    """Return the first time and the last time of the records of a session log, or (None, None)."""
+    """Return the first time and the last time of a session log, or (None, None).
+
+    The times come from the records. A Cursor log has no time in its records. For such
+    a log, the result is the time when the file started and the time of its last change.
+    """
     first = last = None
+    records = 0
     for _, record in _records(path):
+        records += 1
         stamp = record.get("timestamp") or record.get("created_at")
-        if not isinstance(stamp, str):
-            continue
-        try:
-            moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        except ValueError:
-            continue
+        moment = _from_milliseconds(record.get("time", record.get("createdAt")))
+        if moment is None:
+            if not isinstance(stamp, str):
+                continue
+            try:
+                moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                continue
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
         first = moment if first is None or moment < first else first
         last = moment if last is None or moment > last else last
+    if first is None and records:
+        try:
+            status = path.stat()
+        except OSError:
+            return None, None
+        last = datetime.fromtimestamp(status.st_mtime, UTC)
+        first = datetime.fromtimestamp(getattr(status, "st_birthtime", status.st_mtime), UTC)
     return first, last
 
 
@@ -294,7 +454,13 @@ def parse_logs(paths: list[Path]) -> list[SessionSummary]:
         kind = detect_format(path)
         if kind:
             groups.setdefault(kind, []).append(path)
-    parsers = {"claude-code": parse_claude, "codex": parse_codex, "antigravity": parse_antigravity}
+    parsers = {
+        "claude-code": parse_claude,
+        "codex": parse_codex,
+        "antigravity": parse_antigravity,
+        "cursor": parse_cursor,
+        "deepseek-harness": parse_deepseek_harness,
+    }
     return [parsers[kind](files) for kind, files in groups.items()]
 
 
@@ -305,7 +471,9 @@ def find_logs(room: Path, home: Path | None = None) -> list[Path]:
     in one tree, and each session records its work directory. Antigravity keeps one
     directory for each conversation, and its log gives no work directory. The start
     prompt of a room names the room, thus a conversation whose first user message
-    contains the path of the room is a session of that room.
+    contains the path of the room is a session of that room. Cursor keeps one
+    directory for each work directory. DeepSeek Harness keeps all its sessions in one
+    tree, and the first record of a session gives its work directory.
     """
     home = home or Path.home()
     room = room.resolve()
@@ -335,7 +503,29 @@ def find_logs(room: Path, home: Path | None = None) -> list[Path]:
                     if str(room) in _text(record.get("content")):
                         found.append(path)
                     break
+
+    cursor_root = Path(os.environ.get("CURSOR_CONFIG_DIR") or home / ".cursor") / "projects"
+    if cursor_root.is_dir():
+        # The name of a project directory is the work directory with "-" for each other character.
+        key = _cursor_key(str(room))
+        for project in sorted(cursor_root.iterdir()):
+            if project.is_dir() and _cursor_key(project.name) == key:
+                found.extend(sorted((project / "agent-transcripts").rglob("*.jsonl")))
+
+    harness_root = Path(os.environ.get("DSH_HOME") or home / ".dsh") / "sessions"
+    if harness_root.is_dir():
+        for path in sorted(harness_root.glob(f"*/*/session*.jsonl{COMPRESSED_SUFFIX}")):
+            for _, record in _records(path):
+                if record.get("type") == "session":
+                    if Path(str(record.get("cwd") or "/nonexistent")).resolve() == room:
+                        found.append(path)
+                break
     return found
+
+
+def _cursor_key(text: str) -> str:
+    """Return a path or a directory name in the form that Cursor uses for a project directory."""
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
 
 
 def load_prices(path: Path | None = None) -> dict[str, dict[str, float]]:
@@ -417,6 +607,9 @@ def telemetry_record(summaries: list[SessionSummary], prices: dict[str, dict[str
         "tokens_by_model": tokens_by_model,
         "equivalent_cost_usd": total_cost,
         "equivalent_cost_by_model": cost_by_model,
+        # False for a log that gives no token counts. Then the cost is not known.
+        "tokens_recorded": any(tokens.values()),
+        "tool_memory": sorted({source for summary in summaries for source in summary.tool_memory}),
         "first_utc": min((s.first_utc for s in summaries if s.first_utc), default=None),
         "last_utc": max((s.last_utc for s in summaries if s.last_utc), default=None),
     }

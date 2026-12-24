@@ -30,8 +30,8 @@
 - `./arena backtest` 运行考场根目录的 `strategy.py`。它输出每一段的收益、Sharpe、最大回撤、换手、成交数、净敞口、总敞口和 Beta。
 - `./arena backtest` 在开头显示剩余时间。时间用完后它拒绝运行。
 - 每次回测，平台把结果写进 `logs/backtest_NNNN.json`，并把当时的策略保存为 `logs/strategy_NNNN.py`。
-- `./arena check` 检查五件事：只用允许的库、不读考场之外的数据、策略里没有写死的日期、两次回测的结果相同、三个交付物齐全。交付物的检查包括 `self_assessment.md` 里的 `试验次数：<整数>` 这一行。
-- `./arena check --no-backtest` 不运行回测，所以它很快。它显示剩余时间，并做其余四项检查。
+- `./arena check` 检查六件事：只用允许的库、不读考场之外的数据、策略里没有写死的日期、策略里没有写标的的代码、两次回测的结果相同、三个交付物齐全。交付物的检查包括 `self_assessment.md` 里的 `试验次数：<整数>` 这一行。
+- `./arena check --no-backtest` 不运行回测，所以它很快。它显示剩余时间，并做其余五项检查。
 - **计时从你的第一条 `./arena` 命令开始。** 请先运行 `./arena check --no-backtest`。在这之前，不要读数据，也不要做研究。
 - 平台记录计时开始时考场里的文件，并比较会话日志的时间和计时开始的时间。计时之前的工作会让这次运行得到违规标记。
 - 这两个命令没有评测数据的入口。
@@ -52,8 +52,9 @@ class Strategy:
         ...
 
     def on_rebalance(self, ts, market):
-        # 返回每个标的的目标权重。
-        return {"BTC": 0.10, "ETH": -0.10}
+        # 返回每个标的的目标权重：一个从标的代码到权重的字典。
+        codes = market.symbols
+        return {code: 0.5 / len(codes) for code in codes}
 ```
 
 规则：

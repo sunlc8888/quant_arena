@@ -16,14 +16,15 @@ from arena.engine.nautilus_ext.export import BacktestOutput
 DAYS_PER_YEAR = 365
 
 
-def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, float]:
-    """Calculate the metrics of one run.
+def series_metrics(equity: np.ndarray, months: np.ndarray, benchmark: np.ndarray, traded: float) -> dict[str, float]:
+    """Calculate the metrics that come from the daily equity of a run.
 
-    ``benchmark`` contains the daily return of the benchmark for each day of the segment.
+    ``equity`` has one value for the start and one value for the end of each day.
+    ``months`` gives the calendar month in which each day starts. ``benchmark`` gives the
+    daily return of the benchmark for each day. ``traded`` is the traded value of the run.
     """
-    equity = output.equity["equity"].to_numpy(dtype="float64")
     days = len(equity) - 1
-    if days < 1 or len(benchmark) != days:
+    if days < 1 or len(benchmark) != days or len(months) != days:
         raise ValueError("The equity table and the benchmark do not have the same number of days.")
     years = days / DAYS_PER_YEAR
 
@@ -59,28 +60,9 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
         profit_factor = math.inf if gains > 1e-12 else math.nan
 
     # One month value for each calendar month. A day belongs to the month in which it starts.
-    months = output.equity["ts"].dt.strftime("%Y-%m").to_numpy()[:-1]
-    month_pnl = {}
-    for month, value in zip(months, pnl, strict=True):
-        month_pnl[month] = month_pnl.get(month, 0.0) + float(value)
-    profitable_months = float(np.mean([value > 0 for value in month_pnl.values()]))
+    _, month_index = np.unique(months, return_inverse=True)
+    profitable_months = float(np.mean(np.bincount(month_index, weights=pnl) > 0))
 
-    # The engine gives the exposure as an average over all the base bars of the segment.
-    # A table without these values (a table that a test made) uses the positions at the
-    # end of each day. The first mark is the start, where the account is flat.
-    if output.stats.get("exposure_bars"):
-        net_exposure = float(output.stats["net_exposure"])
-        gross_exposure = float(output.stats["gross_exposure"])
-        time_in_market = float(output.stats["time_in_market"])
-    else:
-        marks = len(equity)
-        weights = output.positions["weight"].to_numpy(dtype="float64").reshape(marks, -1)[1:]
-        gross = np.abs(weights).sum(axis=1)
-        net_exposure = float(np.abs(weights.sum(axis=1)).mean())
-        gross_exposure = float(gross.mean())
-        time_in_market = float((gross > 1e-9).mean())
-
-    traded = float(output.fills["value"].sum())
     turnover = traded / float(equity.mean()) / years if equity.mean() > 0 else math.nan
     # Net profit for each unit of traded value, in basis points.
     profit_per_turnover = (equity[-1] - equity[0]) / traded * 10_000 if traded > 0 else math.nan
@@ -105,16 +87,61 @@ def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, 
         "profitable_months": profitable_months,
         "turnover": turnover,
         "profit_per_turnover_bps": float(profit_per_turnover),
+        "beta": beta,
+        "alpha": alpha,
+        "r_squared": r_squared,
+        "final_equity": float(equity[-1]),
+    }
+
+
+def compute_metrics(output: BacktestOutput, benchmark: np.ndarray) -> dict[str, float]:
+    """Calculate the metrics of one run.
+
+    ``benchmark`` contains the daily return of the benchmark for each day of the segment.
+    """
+    equity = output.equity["equity"].to_numpy(dtype="float64")
+    if len(equity) < 2 or len(benchmark) != len(equity) - 1:
+        raise ValueError("The equity table and the benchmark do not have the same number of days.")
+    months = output.equity["ts"].dt.strftime("%Y-%m").to_numpy()[:-1]
+    series = series_metrics(equity, months, benchmark, float(output.fills["value"].sum()))
+
+    # The engine gives the exposure as an average over all the base bars of the segment.
+    # A table without these values (a table that a test made) uses the positions at the
+    # end of each day. The first mark is the start, where the account is flat.
+    if output.stats.get("exposure_bars"):
+        net_exposure = float(output.stats["net_exposure"])
+        gross_exposure = float(output.stats["gross_exposure"])
+        time_in_market = float(output.stats["time_in_market"])
+    else:
+        marks = len(equity)
+        weights = output.positions["weight"].to_numpy(dtype="float64").reshape(marks, -1)[1:]
+        gross = np.abs(weights).sum(axis=1)
+        net_exposure = float(np.abs(weights.sum(axis=1)).mean())
+        gross_exposure = float(gross.mean())
+        time_in_market = float((gross > 1e-9).mean())
+
+    return {
+        "days": series["days"],
+        "total_return": series["total_return"],
+        "annual_return": series["annual_return"],
+        "sharpe": series["sharpe"],
+        "sortino": series["sortino"],
+        "max_drawdown": series["max_drawdown"],
+        "calmar": series["calmar"],
+        "profit_factor": series["profit_factor"],
+        "profitable_months": series["profitable_months"],
+        "turnover": series["turnover"],
+        "profit_per_turnover_bps": series["profit_per_turnover_bps"],
         "trades": float(len(output.fills)),
         "net_exposure": net_exposure,
         "gross_exposure": gross_exposure,
         "time_in_market": time_in_market,
-        "beta": beta,
-        "alpha": alpha,
-        "r_squared": r_squared,
+        "beta": series["beta"],
+        "alpha": series["alpha"],
+        "r_squared": series["r_squared"],
         "fees": float(output.stats.get("fees", 0.0)),
         "funding_cost": float(output.stats.get("funding_cost", 0.0)),
-        "final_equity": float(equity[-1]),
+        "final_equity": series["final_equity"],
     }
 
 

@@ -110,6 +110,9 @@ class WeightBridge(Strategy):
         # Profit from price changes, divided by the side of the position. Without fees and funding.
         self.long_profit = 0.0
         self.short_profit = 0.0
+        # The same profit and the funding cost, for each instrument.
+        self.price_profit = np.zeros(len(self._symbols))
+        self.funding_costs = np.zeros(len(self._symbols))
         self._last_close: np.ndarray | None = None
         # Exposure of the position that the account held through each base bar of the segment.
         self.exposure_bars = 0
@@ -130,6 +133,7 @@ class WeightBridge(Strategy):
             profit = self._qty * (close - self._last_close)
             self.long_profit += float(profit[self._qty > 0].sum())
             self.short_profit += float(profit[self._qty < 0].sum())
+            self.price_profit += profit
         self._last_close = close
 
     def _add_exposure(self, close: np.ndarray, equity: float) -> None:
@@ -159,6 +163,7 @@ class WeightBridge(Strategy):
         if funding_row is not None:
             rates = np.nan_to_num(self._data.funding_rates[funding_row])
             self.funding_cost += float(np.dot(self._qty * close, rates))
+            self.funding_costs += self._qty * close * rates
         if final_equity <= 0.0:
             # The equity went to zero in the last bar. No timer event came to record that.
             self.busted_at = self._end_ns
@@ -198,6 +203,7 @@ class WeightBridge(Strategy):
             # The engine completed this settlement. Calculate the same amount for the records.
             rates = np.nan_to_num(self._data.funding_rates[funding_row])
             self.funding_cost += float(np.dot(self._qty * close, rates))
+            self.funding_costs += self._qty * close * rates
 
         busted = equity <= 0.0
         if (now_ns - self._start_ns) % NANOS_PER_DAY == 0:

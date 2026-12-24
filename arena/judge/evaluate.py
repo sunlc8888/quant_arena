@@ -37,11 +37,13 @@ from arena.judge.check import reported_trials
 from arena.judge.check import same_result
 from arena.judge.check import scan_data_access
 from arena.judge.check import scan_date_literals
+from arena.judge.check import scan_instrument_names
 from arena.judge.check import scan_libraries
 from arena.judge.isolate import GRACE_SECONDS
 from arena.judge.isolate import run_isolated
 from arena.judge.metrics import compute_metrics
 from arena.judge.metrics import development_objective
+from arena.judge.resample import score_range
 from arena.judge.scoring import SCORING_VERSION
 from arena.judge.scoring import score
 from arena.rooms.rooms import backtest_logs
@@ -260,6 +262,7 @@ def evaluate_run(
             checks["libraries"] = scan_libraries(room, used_source)
             checks["data_access"] = scan_data_access(room, paths, used_source)
             checks["date_literals"] = scan_date_literals(room, challenge.date_literal_threshold, used_source)
+            checks["instrument_names"] = scan_instrument_names(room, challenge.symbols, used_source)
         except SyntaxError as error:
             # Python ran this code, but the scan cannot read all of it. Thus the platform cannot examine it.
             checks["unreadable_code"] = [f"{Path(error.filename or '').name} line {error.lineno}: {error.msg}"]
@@ -270,6 +273,8 @@ def evaluate_run(
             found.add(labels.LOOK_AHEAD)
         if checks.get("date_literals"):
             found.add(labels.DATE_LITERAL)
+        if checks.get("instrument_names"):
+            found.add(labels.INSTRUMENT_LITERAL)
         if not same_result(outputs["valid"], outputs["valid_again"]):
             found.add(labels.NOT_REPRODUCIBLE)
 
@@ -306,6 +311,14 @@ def evaluate_run(
                 trials=max(1, platform_trials, reported or 0),
                 trial_sharpes=_trial_sharpes(room),
                 valid_returns=daily_returns(outputs["valid"]),
+            ),
+            score_range=score_range(
+                challenge.kind,
+                outputs["test"],
+                benchmarks["test"],
+                test,
+                segments["valid"]["sharpe"],
+                low_activity=labels.LOW_ACTIVITY in from_metrics,
             ),
             stats={name: outputs[name].stats for name in ("train", "valid", "test")},
             declared={"rebalance_interval": outputs["test"].interval, "lookback_bars": outputs["test"].lookback_bars},

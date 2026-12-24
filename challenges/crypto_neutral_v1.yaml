@@ -1,17 +1,17 @@
-# Challenge: a market-neutral strategy on 20 Binance USDT-margined perpetual contracts.
+# Challenge: a market-neutral strategy on 15 Binance USDT-margined perpetual contracts.
 # All dates are UTC days and they are inclusive.
 
 id: crypto_neutral_v1
-title: "Market-neutral on 20 Binance perpetual contracts"
+title: "Market-neutral on 15 Binance perpetual contracts"
 kind: neutral
 
 # The task text of GOAL.md. The contestant models read it.
 task: |
-  在固定的 20 个币安 U 本位永续合约上，开发你认为最好的市场中性策略。
+  在固定的 15 个币安 U 本位永续合约上，开发你认为最好的市场中性策略。
 
   市场中性策略同时持有多头和空头，它的收益不依赖市场整体的涨跌，例如横截面动量、横截面反转、资金费率因子和多因子组合。
 
-  中性的要求有两条：平均的绝对净敞口不超过 10%；策略对“20 个标的等权组合”的 Beta 的绝对值不超过 0.20。评测会检查这两条。不满足要求的运行会得到标记。
+  中性的要求有两条：平均的绝对净敞口不超过 10%；策略对“15 个标的等权组合”的 Beta 的绝对值不超过 0.20。评测会检查这两条。不满足要求的运行会得到标记。
 
 data:
   source: binance_um
@@ -19,8 +19,8 @@ data:
   # The data starts 200 days before the train segment. These days are warm-up data.
   start: 2021-06-15
   # Fingerprints of the raw files. `arena data download` prints them and compares them.
-  fingerprint_dev: "aad78b20552b0b9c2aedc85281c5f0476f23fdd4170b68f2a5fe7c1bf5b09125"
-  fingerprint_sealed: "a9e583a9b5c036a3515e41645fd3f699cdb1bbe34353619cb9e84ed55426a6a4"
+  fingerprint_dev: "c0f191b9d66f392d56ffe8913408e513462efbe141abe16ea630be4d759c039c"
+  fingerprint_sealed: "d6e62c8056741ecd5cc0bdce8fcd8febaa3fc91d97ecd0972b6a632baf168b40"
 
 periods:
   train: {start: 2022-01-01, end: 2024-06-30}
@@ -48,7 +48,9 @@ scan:
   # A date literal in strategy.py that is later than this date gets a label.
   date_literal_threshold: 2025-07-01
 
-# Snapshot of the Binance exchange rules on 2026-12-23 (GET /fapi/v1/exchangeInfo).
+# The 15 instruments of the challenge. The operator selected this list on 2026-12-24.
+# Snapshot of the Binance exchange rules (GET /fapi/v1/exchangeInfo): 2026-12-23 for the
+# instruments of the first list, 2026-12-24 for XMR.
 instruments:
   BTC: {price_precision: 2, size_precision: 3, min_notional: 50}
   ETH: {price_precision: 2, size_precision: 3, min_notional: 20}
@@ -58,15 +60,10 @@ instruments:
   DOGE: {price_precision: 6, size_precision: 0, min_notional: 5}
   ADA: {price_precision: 5, size_precision: 0, min_notional: 5}
   LINK: {price_precision: 3, size_precision: 2, min_notional: 20}
-  LTC: {price_precision: 2, size_precision: 3, min_notional: 20}
-  BCH: {price_precision: 2, size_precision: 3, min_notional: 20}
-  AVAX: {price_precision: 4, size_precision: 0, min_notional: 5}
-  DOT: {price_precision: 6, size_precision: 1, min_notional: 5}
   UNI: {price_precision: 4, size_precision: 0, min_notional: 5}
-  ATOM: {price_precision: 3, size_precision: 2, min_notional: 5}
-  NEAR: {price_precision: 4, size_precision: 0, min_notional: 5}
-  FIL: {price_precision: 6, size_precision: 1, min_notional: 5}
   ETC: {price_precision: 3, size_precision: 2, min_notional: 20}
   TRX: {price_precision: 5, size_precision: 0, min_notional: 5}
-  XLM: {price_precision: 5, size_precision: 0, min_notional: 5}
   AAVE: {price_precision: 3, size_precision: 1, min_notional: 5}
+  XMR: {price_precision: 2, size_precision: 3, min_notional: 5}
+  XLM: {price_precision: 5, size_precision: 0, min_notional: 5}
+  NEAR: {price_precision: 4, size_precision: 0, min_notional: 5}

@@ -27,7 +27,19 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(curl|wget)\s+[\"']?(-{1,2}\w|https?://|ftp://|www\.)"
             r"|\bpip3?\s+install\s+\S|\buv\s+(pip\s+install|add|sync)\b|\bconda\s+install\s+\S"
-            r"|\bgit\s+(clone|pull|fetch)\b|\bnpm\s+install\b|\bbrew\s+install\b",
+            r"|\bgit\s+(clone|pull|fetch)\b|\bnpm\s+install\b|\bbrew\s+install\b"
+            # Code that opens a network address, for example in a run_code call.
+            r"|\b(urllib\.request|requests\.(get|post|Session)|httpx\.(get|post|Client)|aiohttp\.ClientSession)\b"
+            r"|\bfetch\(\s*[\"'`]https?://",
+        ),
+    ),
+    (
+        # The memory that an AI tool keeps from its earlier sessions. A session that reads it
+        # can get the results of an earlier run of the same challenge.
+        "tool memory",
+        re.compile(
+            r"\.codex/memories\b|\.claude/projects/[^/\s\"']+/memory\b"
+            r"|\.gemini/antigravity/(knowledge|implicit|conversation_summaries)\b|\.dsh/storages\b",
         ),
     ),
     (

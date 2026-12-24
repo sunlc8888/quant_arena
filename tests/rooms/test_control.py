@@ -492,4 +492,4 @@ def test_rooms_for_all_the_contestants(paths: Paths, capsys: pytest.CaptureFixtu
     assert cli.main(["room", "create", "crypto_cta_v1", "--run", "1"]) == 2
     capsys.readouterr()
     assert cli.main(["room", "create", "crypto_cta_v1", "--contestant", "grok-4.7", "--run", "2"]) == 0
-    assert "Select in the AI tool: grok, model Grok 4.7, effort xhigh" in capsys.readouterr().out
+    assert "Select in the AI tool: cursor, model Grok 4.7, effort xhigh" in capsys.readouterr().out

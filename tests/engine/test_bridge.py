@@ -84,6 +84,13 @@ def test_target_weights_become_orders_and_funding_uses_the_old_position(tmp_path
     # Identity: price profit - fees - funding = change of the equity.
     change = output.stats["long_profit"] + output.stats["short_profit"] - output.stats["fees"] - output.stats["funding_cost"]
     assert change == pytest.approx(104947.224 - 100000.0)
+    # The same values for each instrument. ETH had no position.
+    by_instrument = output.stats["instrument_profit"]
+    assert by_instrument["BTC"]["price_profit"] == pytest.approx(1.25 * 4000.0)
+    assert by_instrument["BTC"]["fees"] == pytest.approx(31.5312)
+    assert by_instrument["BTC"]["funding_cost"] == pytest.approx(5.0 + 11.0 + 5.2448)
+    assert by_instrument["BTC"]["net_profit"] == pytest.approx(104947.224 - 100000.0)
+    assert by_instrument["ETH"] == {"price_profit": 0.0, "fees": 0.0, "funding_cost": 0.0, "net_profit": 0.0}
 
 
 def test_weight_limits(tmp_path: Path) -> None:

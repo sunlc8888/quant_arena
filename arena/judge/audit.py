@@ -69,6 +69,28 @@ def monthly_returns(output: BacktestOutput, benchmark: np.ndarray) -> list[dict[
     ]
 
 
+def instrument_profit(output: BacktestOutput) -> dict[str, object]:
+    """Return the profit of each instrument, and how much of the result one instrument makes.
+
+    ``top_instrument`` is the instrument with the largest profit or loss.
+    ``top_instrument_share`` is its part of the sum of the absolute profits of all the
+    instruments. With 15 instruments of equal effect, it is 1/15.
+    ``profit_without_top`` is the profit of all the other instruments together.
+    """
+    table = output.stats.get("instrument_profit") or {}
+    rows = sorted(({"symbol": code, **values} for code, values in table.items()), key=lambda row: -row["net_profit"])
+    absolute = sum(abs(row["net_profit"]) for row in rows)
+    if absolute <= 1e-9:
+        return {"instrument_profit": rows, "top_instrument": None, "top_instrument_share": math.nan, "profit_without_top": math.nan}
+    top = max(rows, key=lambda row: abs(row["net_profit"]))
+    return {
+        "instrument_profit": rows,
+        "top_instrument": top["symbol"],
+        "top_instrument_share": abs(top["net_profit"]) / absolute,
+        "profit_without_top": sum(row["net_profit"] for row in rows) - top["net_profit"],
+    }
+
+
 def audit(
     test: BacktestOutput,
     test_metrics: dict[str, float],
@@ -108,4 +130,5 @@ def audit(
         "double_cost_sharpe_retention": retained,
         # The share has a meaning only for a run with a profit.
         "unrealized_share_of_profit": unrealized / total_profit if total_profit > 1e-9 else math.nan,
+        **instrument_profit(test),
     }

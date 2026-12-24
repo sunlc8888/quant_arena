@@ -16,6 +16,7 @@ from arena.board_data import load_runs
 from arena.board_data import participant_table
 from arena.board_data import read_text
 from arena.board_data import runs_table
+from arena.board_data import win_probability
 from arena.config import REPO_ROOT
 from arena.config import Paths
 
@@ -42,7 +43,19 @@ def add_run(root: Path, name: str, *, score: float | None, run_labels: list[str]
         "segments": {"train": segment, "valid": segment, "test": segment},
         "objective": 0.7,
         "score": {"total": score, "items": {"sharpe": 10.0}, "low_activity": False},
-        "audit": {"long_profit": 5.0, "monthly": [{"month": "2026-01", "return": 0.01, "benchmark": -0.02}]},
+        # The scores of four samples. The first three follow the score of the run.
+        "score_range": {"low": score - 12.5, "median": score, "high": score + 7.5, "scores": [score - 10, score, score + 5, 50.0]},
+        "audit": {
+            "long_profit": 5.0,
+            "monthly": [{"month": "2026-01", "return": 0.01, "benchmark": -0.02}],
+            "top_instrument": "BTC",
+            "top_instrument_share": 0.6,
+            "profit_without_top": -20.0,
+            "instrument_profit": [
+                {"symbol": "BTC", "price_profit": 30.0, "fees": 1.0, "funding_cost": -1.0, "net_profit": 30.0},
+                {"symbol": "ETH", "price_profit": -19.0, "fees": 1.0, "funding_cost": 0.0, "net_profit": -20.0},
+            ],
+        },
     }
     (directory / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
     for name_ in ("train", "valid", "test"):
@@ -82,6 +95,22 @@ def test_runs_table(results: Paths) -> None:
         "tool-m3-high__run1": False,
     }
     assert math.isnan(table.set_index("name").loc["tool-m3-high__run1", "score"])
+    # The range of the score, and the instrument with the largest profit or loss.
+    assert (row["score_low"], row["score_high"]) == (47.5, 67.5)
+    assert (row["top_instrument"], row["top_instrument_share"]) == ("BTC", 0.6)
+    assert math.isnan(table.set_index("name").loc["tool-m3-high__run1", "score_low"])
+
+
+def test_win_probability_compares_the_scores_of_the_same_samples(results: Paths) -> None:
+    runs = load_runs(results, "crypto_cta_v1")
+    table = win_probability(runs, ["tool-m1-high__run1", "tool-m1-high__run2", "tool-m3-high__run1"])
+
+    # The run without results has no samples. It is not in the table.
+    assert list(table.index) == ["tool-m1-high__run1", "tool-m1-high__run2"]
+    # run1 has [50, 60, 65, 50] and run2 has [30, 40, 45, 50]: three wins and one equal pair.
+    assert table.loc["tool-m1-high__run1", "tool-m1-high__run2"] == pytest.approx(3.5 / 4)
+    assert table.loc["tool-m1-high__run2", "tool-m1-high__run1"] == pytest.approx(0.5 / 4)
+    assert math.isnan(table.loc["tool-m1-high__run1", "tool-m1-high__run1"])
 
 
 def test_participant_table_uses_only_evaluated_runs_of_contestants(results: Paths) -> None:
@@ -126,12 +155,15 @@ def test_page_starts_and_shows_each_view(results: Paths, tmp_path: Path, monkeyp
     assert page.title[0].value == "Quant Arena 榜单"
     assert "隐藏了 1 次有 🚨 标签的运行" in page.caption[0].value
 
+    assert any("47.5 – 67.5" in str(frame.value.to_dict()) for frame in page.dataframe)
     for view in ("对比", "详情"):
         page.sidebar.radio[0].set_value(view).run()
         assert not page.exception
         assert page.subheader[0].value == view
     # In the detail view, the text of the contestant model is plain text.
     assert any("<b>设计</b> # 不是标题" in element.value for element in page.text)
+    assert any("盈亏最大的标的：BTC" in element.value for element in page.caption)
+    assert any("总分的范围（90%）" in element.value for element in page.caption)
 
 
 def test_a_damaged_result_does_not_stop_the_page(results: Paths) -> None:

@@ -34,9 +34,8 @@ contestants:
   gemini-carbon: {tool: antigravity, model: "Gemini Carbon", model_id: gemini-4-carbon}
   gemini-helium: {tool: antigravity, model: "Gemini Helium", model_id: gemini-helium}
 
-  # --- xAI. The tool that runs this model is not decided. The platform has no reader
-  # for its session log.
-  grok-4.7: {tool: grok, model: "Grok 4.7", model_id: grok-4.7}
+  # --- xAI, in Cursor. The platform has no reader for the session log of Cursor.
+  grok-4.7: {tool: cursor, model: "Grok 4.7", model_id: grok-4.7}
 
   # --- DeepSeek, the service of the vendor, in DeepSeek Harness.
   # The API id "deepseek-flash" is the model DeepSeek-V4.1-Flash-1214.

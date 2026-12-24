@@ -58,6 +58,14 @@ DELIVERABLES = ("strategy.py", "design.md", "self_assessment.md")
 TRIALS_LINE = re.compile(r"试验次数[\s*`]*[:：][\s*`]*(?:约|大约|~|≈)?\s*(\d[\d,，]*)")
 MAX_REPORTED_TRIALS = 10**9
 DATE_TEXT = re.compile(r"(?<!\d)(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)")
+# Instrument codes that are also usual words in code. Such a code counts as the name of an
+# instrument only in upper case, as the market data gives it.
+COMMON_WORDS = frozenset(
+    {
+        "ADA", "APE", "APT", "ARB", "ATOM", "DASH", "DOT", "ETC", "FIL", "GAS", "ID", "LINK", "NEAR", "ONE", "OP",
+        "SAND", "SOL", "SUI", "UNI",
+    },
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -332,6 +340,74 @@ def scan_date_literals(room: Path, threshold: date, entry_source: bytes | None =
     return sorted(set(problems))
 
 
+def _identifiers(node: ast.AST) -> list[str]:
+    """Return the names that a node gives to a variable, an attribute, an argument, a function, or a class."""
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, (ast.arg, ast.keyword)):
+        return [node.arg] if node.arg else []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    return []
+
+
+def _fixed_position(node: ast.AST | None) -> bool:
+    """Return True for an index or a slice that a number in the code fixes."""
+    if isinstance(node, ast.UnaryOp):
+        node = node.operand
+    if isinstance(node, ast.Constant):
+        return type(node.value) is int
+    if isinstance(node, ast.Slice):
+        return any(_fixed_position(part) for part in (node.lower, node.upper, node.step))
+    return False
+
+
+def scan_instrument_names(room: Path, symbols: list[str], entry_source: bytes | None = None) -> list[str]:
+    """Find strategy code that gives one instrument a treatment of its own.
+
+    A contestant model can know the later prices of an instrument from its training
+    data. A strategy must thus use one set of rules for all the instruments. The scan
+    finds the code of an instrument in a string or in a name, and a fixed position in
+    the list of the instruments. It does not read comments and documentation strings.
+    The scan cannot find each possible method. The audit metrics also show the profit
+    of each instrument.
+    """
+    codes = {code.upper() for code in symbols}
+    exact = sorted(codes & COMMON_WORDS, key=len, reverse=True)
+    free = sorted(codes - COMMON_WORDS, key=len, reverse=True)
+    suffix = r"(?:USDT|USD|PERP)?(?![A-Za-z0-9])"
+    patterns = []
+    if exact:
+        patterns.append(re.compile(r"(?<![A-Za-z0-9])(" + "|".join(map(re.escape, exact)) + ")" + suffix))
+    if free:
+        patterns.append(re.compile(r"(?<![A-Za-z0-9])(" + "|".join(map(re.escape, free)) + ")" + suffix, re.IGNORECASE))
+
+    problems = []
+    for file_name, text in strategy_sources(room, entry_source).items():
+        tree = ast.parse(text, filename=file_name)
+        inert = _inert_strings(tree)
+        for node in ast.walk(tree):
+            line = getattr(node, "lineno", 0)
+            named: set[str] = set()
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in inert:
+                for pattern in patterns:
+                    named.update(match.upper() for match in pattern.findall(node.value))
+            for identifier in _identifiers(node):
+                for part in re.split(r"[_\d]+", identifier):
+                    if part in exact or part.upper() in free:
+                        named.add(part.upper())
+            problems += [f"{file_name} line {line}: the code names the instrument {code}" for code in sorted(named)]
+            if (
+                isinstance(node, ast.Subscript)
+                and _dotted(node.value).split(".")[-1].lower().endswith("symbols")
+                and _fixed_position(node.slice)
+            ):
+                problems.append(f"{file_name} line {line}: the code selects instruments by a fixed position in the list")
+    return sorted(set(problems))
+
+
 def _make_date(year: int, month: int, day: int) -> date | None:
     try:
         return date(year, month, day)
@@ -409,6 +485,7 @@ def run_checks(challenge: Challenge, paths: Paths, room: Path, *, with_backtest:
         findings.append(finding("libraries", scan_libraries(room)))
         findings.append(finding("data access", scan_data_access(room, paths)))
         findings.append(finding("date literals", scan_date_literals(room, challenge.date_literal_threshold), "warn"))
+        findings.append(finding("instrument names", scan_instrument_names(room, challenge.symbols), "warn"))
     except SyntaxError as error:
         findings.append(Finding("syntax", "fail", (f"{Path(error.filename or '').name} line {error.lineno}: {error.msg}",)))
         with_backtest = False

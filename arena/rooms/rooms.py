@@ -85,6 +85,10 @@ TOOL_SETTINGS: dict[str, str] = {
         "\n"
         "[sandbox_workspace_write]\n"
         "network_access = false\n"
+        "\n"
+        # The memory of Codex holds summaries of earlier sessions, also of earlier runs.
+        "[features]\n"
+        "memories = false\n"
     ),
     # Gemini CLI reads this file only in a trusted folder.
     ".gemini/settings.json": json.dumps(
@@ -535,6 +539,10 @@ def scan_frozen(
             if not Path(cwd).resolve().is_relative_to(room.resolve()):
                 # The AI tool did not work in the room. It possibly read other files of this machine.
                 hits.append(Hit("session_log", 0, "session out of the room", f"work directory: {cwd}"))
+    for summary in summaries:
+        for source in summary.tool_memory:
+            text = "the AI tool gave its memory of earlier sessions to the session"
+            hits.append(Hit(f"session_log/{source}", 0, "tool memory", text))
     telemetry = telemetry_record(summaries, load_prices())
     run = run or {}
     for change in run.get("changes_before_start") or []:

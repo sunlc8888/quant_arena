@@ -198,6 +198,9 @@ def run_engine(
     finally:
         engine.dispose()
 
+    fee_costs = np.zeros(len(challenge.symbols))
+    for _, index, _, _, fee in bridge.fills:
+        fee_costs[index] += fee
     stats = {
         "rebalances": bridge.rebalances,
         "invalid_weights": bridge.invalid_weights,
@@ -211,6 +214,16 @@ def run_engine(
         # Profit from price changes for each side, without fees and funding.
         "long_profit": bridge.long_profit,
         "short_profit": bridge.short_profit,
+        # The profit of each instrument: from price changes, less its fees and its funding cost.
+        "instrument_profit": {
+            code: {
+                "price_profit": float(bridge.price_profit[index]),
+                "fees": float(fee_costs[index]),
+                "funding_cost": float(bridge.funding_costs[index]),
+                "net_profit": float(bridge.price_profit[index] - fee_costs[index] - bridge.funding_costs[index]),
+            }
+            for index, code in enumerate(challenge.symbols)
+        },
         # Profit of the positions that are open at the end, at the last close.
         "unrealized_pnl_end": 0.0 if bridge.busted_at is not None else unrealized,
         # Averages over the base bars of the segment, up to the bar where the run stopped.
