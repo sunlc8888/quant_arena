@@ -34,10 +34,12 @@ COMMAND_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        # Cursor calls some of its tools through CallDynamicTool. The platform knows only the
-        # task list of Cursor. A different tool can be a browser or a search.
+        # Cursor calls some of its tools through CallDynamicTool. The platform knows two of
+        # them: the task list, and the tool that waits for a shell command of the session.
+        # The command of that shell is a call of its own, and the scan reads it there.
+        # A different tool can be a browser or a search.
         "unknown tool",
-        re.compile(r"\bCallDynamicTool (?!cursor\.Todo\w*(?:\s|$))"),
+        re.compile(r"\bCallDynamicTool (?!cursor\.(?:Todo\w*|AwaitShell)(?:\s|$))"),
     ),
     (
         # The memory that an AI tool keeps from its earlier sessions. A session that reads it
@@ -83,7 +85,26 @@ class Hit:
     text: str
 
 
-def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[tuple[str, re.Pattern[str]]]:
+@dataclass(frozen=True)
+class OtherRoomRule:
+    """Find the path of a different room in a line.
+
+    The directory of the challenge holds all the rooms, thus its path is a hit. But a shell
+    does not run a directory: a command that is only this path does nothing, and the shell
+    answers "is a directory". ``refused`` finds these two forms. They are not a hit.
+    """
+
+    pattern: re.Pattern[str]
+    refused: re.Pattern[str] | None = None
+
+    def search(self, line: str) -> re.Match[str] | None:
+        return self.pattern.search(self.refused.sub(" ", line) if self.refused else line)
+
+
+Rule = tuple[str, re.Pattern[str] | OtherRoomRule]
+
+
+def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[Rule]:
     """Make the rules for the directories that a room must not use.
 
     The rules use the directory names, not only the full paths. Thus they also find a
@@ -92,7 +113,7 @@ def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[tuple[
     directory is possibly not below the rooms root of today, because the root can move.
     """
     room = room.resolve()
-    rules = [
+    rules: list[Rule] = [
         ("out-of-sample data", re.compile(re.escape(paths.sealed_root.name))),
         ("results directory", re.compile(re.escape(paths.results_root.name))),
     ]
@@ -106,12 +127,27 @@ def _path_rules(paths: Paths, room: Path, recorded: bool = False) -> list[tuple[
         return rules
     # The name of this room must end there: "run1-copy" is a different room than "run1".
     other = re.escape(root_name) + r"/(?!" + re.escape(own) + r"(?![\w-]|\.\w))[\w.-]+"
-    rules.append(("other room", re.compile(other)))
+    refused = None
+    if "/" in own:
+        # The directory of the challenge, with or without the directories before it. The path ends there.
+        directory = r"(?:[~/][\w./-]*/)?" + re.escape(root_name) + "/" + re.escape(own.split("/")[0]) + r"/?(?![\w./-])"
+        refused = re.compile(
+            # The answer of a shell that did not run the directory.
+            r"\b\w*sh: (?:line \d+: )?" + directory + r": [Ii]s a directory"
+            # A command that is only the directory: at the start of a command, and before the next command.
+            r"|(?:^|[;&|({]|:\s*\\*[\"'])\s*" + directory + r"(?=\s*(?:&&|\|\||[;|]|$))"
+        )
+    rules.append(("other room", OtherRoomRule(re.compile(other), refused)))
     return rules
 
 
 # A tool that shows a file puts the line number before each line, for example "12\t" or "12→".
 LINE_NUMBER = re.compile(r"^\s*\d+\s*(?:\t|→|:|\|)\s?")
+
+
+# DeepSeek Harness can print the list of its tools, with one name in quotation marks on each
+# line. Such a line is not a call: a call always has its arguments after the name.
+LISTED_NAME = re.compile(r"""^(["'])web_(search|fetch)\1,?$""")
 
 
 def _plain(line: str) -> str:
@@ -142,7 +178,7 @@ def platform_lines(room: Path, platform_files: dict[str, str]) -> frozenset[str]
 def scan_text(
     source: str,
     text: str,
-    rules: Iterable[tuple[str, re.Pattern[str]]],
+    rules: Iterable[Rule],
     ignore: frozenset[str] = frozenset(),
 ) -> list[Hit]:
     """Return the hits in one text. A line whose text is in ``ignore`` gives no hit."""
@@ -151,7 +187,10 @@ def scan_text(
     for number, line in enumerate(text.splitlines(), start=1):
         if ignore and _plain(line) in ignore:
             continue
+        listed = LISTED_NAME.match(_plain(line)) is not None
         for rule, pattern in rules:
+            if listed and rule == "network tool":
+                continue
             if pattern.search(line):
                 hits.append(Hit(source, number, rule, line.strip()[:200]))
     return hits

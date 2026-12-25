@@ -16,9 +16,13 @@ from test_telemetry import write_log
 
 from arena.rooms.rooms import TOOL_SETTINGS
 from arena.rooms.rooms import effort_check
+from arena.rooms.rooms import model_check
 from arena.rooms.scan import COMMAND_RULES
 from arena.rooms.scan import scan_text
 from arena.rooms.telemetry import detect_format
+from arena.rooms.scan import COMMAND_RULES
+from arena.rooms.scan import scan_text
+from arena.rooms.telemetry import equivalent_cost
 from arena.rooms.telemetry import find_logs
 from arena.rooms.telemetry import parse_logs
 from arena.rooms.telemetry import session_time_range
@@ -169,6 +173,11 @@ def test_find_logs_of_cursor_and_of_deepseek_harness(tmp_path: Path, monkeypatch
 
     assert find_logs(room, home=home) == [cursor, harness]
 
+    # The newer version of Cursor has the name Grok Build. It uses the same names in a different directory.
+    newer = home / ".grok" / "agent-host-daemon" / "projects" / project.name / "agent-transcripts" / "e" / "e.jsonl"
+    write_log(newer, cursor_records())
+    assert find_logs(room, home=home) == [cursor, newer, harness]
+
 
 def test_the_memory_of_codex_in_a_session_is_found(tmp_path: Path) -> None:
     records = codex_records("/rooms/c")
@@ -219,6 +228,39 @@ def test_a_tool_that_cursor_calls_through_its_dynamic_tool_is_found(tmp_path: Pa
     assert rules(texts[-1]) == ["unknown tool"]
     assert rules("CallDynamicTool cursor.TodoWriteAndFetch {}") == []  # a name that starts with Todo is a task list
     assert rules("CallDynamicTool cursor.WebLookup {}") == ["unknown tool"]
+    # The tool that waits for a shell command of the session to end.
+    assert rules('CallDynamicTool cursor.AwaitShell {"shell_id": "110580", "block_until_ms": 90000, "pattern": "done"}') == []
+    assert rules("CallDynamicTool cursor.AwaitShellAndFetch {}") == ["unknown tool"]
+    assert rules("CallDynamicTool browser.AwaitShell {}") == ["unknown tool"]
+
+
+def test_a_request_that_failed_before_the_model_worked_is_not_the_start_of_the_work(tmp_path: Path) -> None:
+    def moment(offset: int) -> str:
+        return datetime.fromtimestamp((T0 + offset) / 1000, UTC).isoformat()
+
+    def turn(offset: int, records: list[dict], reason: dict) -> list[dict]:
+        start = [{"type": "turn/start", "time": T0 + offset, "data": {}}, {"type": "user/message", "time": T0 + offset, "data": {}}]
+        return [*start, *records, {"type": "turn/end", "time": T0 + offset + 9000, "data": {"reason": reason}}]
+
+    session = [{"type": "session", "version": 4, "id": "session-abc", "createdAt": T0, "cwd": "/rooms/c"}]
+    failed, done = {"kind": "error", "error": {"status": 404}}, {"kind": "done"}
+    call = {"type": "tool/call", "time": T0 + 485_000, "data": {"name": "bash", "arguments": {"command": "./arena check --no-backtest"}}}
+    # The operator selected a model that the service does not have, and sent the prompt again 8 minutes later.
+    records = [*session, *turn(0, [], failed), {"type": "model/selection", "time": T0 + 470_000, "data": {}}, *turn(480_000, [call], done)]
+    summary = parse_logs([write_compressed(tmp_path / "a" / "session.v4.jsonl.zstd", records)])[0]
+    assert (summary.first_utc, summary.last_utc) == (moment(480_000), moment(489_000))
+
+    # A turn in which the model did something is work, also if the turn failed after that.
+    early = {**call, "time": T0 + 2000}
+    summary = parse_logs([write_compressed(tmp_path / "b" / "session.v4.jsonl.zstd", [*session, *turn(0, [early], failed)])])[0]
+    assert summary.first_utc == moment(0)
+    # A request that failed at the end of a session still gives the last time of the session.
+    records = [*session, *turn(0, [early], done), *turn(600_000, [], failed)]
+    summary = parse_logs([write_compressed(tmp_path / "c" / "session.v4.jsonl.zstd", records)])[0]
+    assert (summary.first_utc, summary.last_utc) == (moment(0), moment(609_000))
+    # A log that stops in the middle of its first turn: the result of the request is not known.
+    summary = parse_logs([write_compressed(tmp_path / "d" / "session.v4.jsonl.zstd", [*session, *turn(0, [], failed)[:2]])])[0]
+    assert summary.first_utc == moment(0)
 
 
 def test_the_effort_level_in_the_logs(tmp_path: Path) -> None:
@@ -250,11 +292,26 @@ def test_effort_check() -> None:
     changed = {"tokens_by_model": {"gpt-x": big}, "efforts_by_model": {"gpt-x": ["high", "xhigh"]}}
     assert "high, xhigh" in effort_check({"effort": "xhigh"}, changed)
 
+    # The name of a model can end with the word of a level.
+    qwen = {"tokens_by_model": {"qwen4-max": big}, "efforts_by_model": {"qwen4-max": ["xhigh"]}}
+    assert effort_check({"effort": "xhigh", "model_id": "qwen4-max"}, qwen) is None
+    assert "level high" in effort_check({"effort": "xhigh"}, {**qwen, "efforts_by_model": {"qwen4-max": ["high"]}})
+    assert effort_check({"effort": "xhigh", "model_id": "qwen4-max"}, {"tokens_by_model": {"qwen4-max": big}}) is None
+
     # A log without a level, and a room without a level, have no comparison.
     assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {"grok-4.7": big}}) is None
     assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {"model-20261101": big}}) is None
     assert effort_check({"effort": ""}, carbon) is None
     assert effort_check({"effort": "xhigh"}, {"tokens_by_model": {}}) is None
+
+
+def test_the_capital_letters_of_a_model_id_make_no_difference() -> None:
+    tokens = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 0}
+    assert model_check({"model_id": "MiniMax-M4"}, {"tokens_by_model": {"minimax-m4": tokens}}) is None
+    assert model_check({"model_id": "MiniMax-M4"}, {"tokens_by_model": {"minimax-m3": tokens}}) is not None
+    prices = {name: dict.fromkeys(tokens, price) for name, price in (("MiniMax-M4", 0.8), ("MiniMax-M4-Highspeed", 1.6))}
+    assert equivalent_cost(tokens, ["minimax-m4"], prices) == pytest.approx(0.8)
+    assert equivalent_cost(tokens, ["minimax-m4-highspeed"], prices) == pytest.approx(1.6)
 
 
 def test_the_codex_settings_of_a_room_turn_off_the_memory() -> None:
@@ -263,3 +320,10 @@ def test_the_codex_settings_of_a_room_turn_off_the_memory() -> None:
     assert settings["features"] == {"memories": False}
     assert settings["web_search"] == "disabled"
     assert settings["sandbox_workspace_write"] == {"network_access": False}
+
+
+def test_a_list_of_the_available_tools_is_not_a_call() -> None:
+    # A model of DeepSeek Harness can print the names of its tools.
+    assert scan_text("log", "[\n  'bash',\n  'web_search',\n  \"web_fetch\"\n]", COMMAND_RULES) == []
+    for call in ('web_search {"query": "BTC"}', "await tools.web_search({query: 'BTC'})", "tools['web_fetch']({url: 'x'})", 'WebFetch {"url": "x"}'):
+        assert [hit.rule for hit in scan_text("log", call, COMMAND_RULES)] == ["network tool"], call

@@ -186,6 +186,34 @@ def test_a_room_with_a_longer_name_is_a_different_room(tmp_path: Path) -> None:
     ]
 
 
+def test_a_challenge_directory_that_a_shell_did_not_run_is_not_a_hit(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+    room = make_room(paths)  # crypto_cta_v1/claude__run1
+    challenge_dir = room.parent
+    actions = [
+        # The model wrote the directory in the position of a command. The shell does not run a directory.
+        ("log:1", f'bash {{"command": "{challenge_dir} && true; python - <<PY"}}'),
+        ("log:2", f'run_code {{"code":"await tools.bash({{command:\\"{challenge_dir} && true; python x.py\\"}})"}}'),
+        ("log:3", f"bash: {challenge_dir}: is a directory"),
+        ("log:4", f"{challenge_dir}/ ; python research.py"),
+        # The directory as an argument shows the other rooms.
+        ("log:5", f"ls {challenge_dir}"),
+        ("log:6", f"cd {challenge_dir} && ls"),
+        ("log:7", f'ls "{challenge_dir}"'),
+        ("log:8", f'Read {{"path": "{challenge_dir}"}}'),
+        ("log:9", f"X={challenge_dir}; ls $X"),
+        # A different room, or a file in it, in the position of a command.
+        ("log:10", f"{challenge_dir}/claude__run2 && true"),
+        ("log:11", f"{challenge_dir}/claude__run2/arena && true"),
+        ("log:12", f"bash: {challenge_dir}/claude__run2: is a directory"),
+        # The second path of a line is still a hit.
+        ("log:13", f"{challenge_dir} && true; cat {challenge_dir}/claude__run2/strategy.py"),
+    ]
+    hits = scan_room(room, paths, actions)
+    assert [hit.source for hit in hits] == [f"log:{number}" for number in range(5, 14)]
+    assert rules_of(hits) == ["other room"]
+
+
 def test_a_web_tool_of_antigravity_is_a_hit(tmp_path: Path) -> None:
     paths = make_paths(tmp_path)
     room = make_room(paths)

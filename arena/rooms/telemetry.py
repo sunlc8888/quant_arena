@@ -149,12 +149,14 @@ def _from_milliseconds(value: object) -> datetime | None:
         return None
 
 
-def _note_time(summary: SessionSummary, stamp: object) -> None:
+def _note_time(summary: SessionSummary, stamp: object, start: bool = True) -> None:
+    """Record a time of a session. ``start`` is False for a time that cannot be the start of the work."""
     moment = _from_milliseconds(stamp)
     if moment is not None:
         stamp = moment.isoformat()
     if isinstance(stamp, str) and stamp:
-        summary.first_utc = min(summary.first_utc or stamp, stamp)
+        if start:
+            summary.first_utc = min(summary.first_utc or stamp, stamp)
         summary.last_utc = max(summary.last_utc or stamp, stamp)
 
 
@@ -388,6 +390,10 @@ SETUP_RECORDS = frozenset(
         "agent/inbox/spliced",
     }
 )
+# The records of DeepSeek Harness that show that the model did something in a turn.
+WORK_RECORDS = frozenset(
+    {"assistant/message", "compaction/summary", "tool/call", "tool/ptc-dispatch-start", "tool/ptc-dispatch", "tool/result"}
+)
 
 
 def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
@@ -397,10 +403,16 @@ def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
     call of the model, with its tokens. The input count does not contain the tokens
     from the cache. The model can call a tool directly (``tool/call``), and the code
     of a ``run_code`` call can call more tools (``tool/ptc-dispatch-start``).
+
+    A request can fail before the model does something, for example because the operator
+    selected a model that the service does not have. Such a turn is not the start of the
+    work: the operator sends the prompt again later.
     """
     summary = SessionSummary("deepseek-harness")
     for path in paths:
         summary.files.append(path.name)
+        # The times of the current turn, until the model does something in it. None: no such turn.
+        waiting: list[object] | None = None
         for number, record in _records(path):
             kind = record.get("type")
             data = record.get("data") if isinstance(record.get("data"), dict) else {}
@@ -408,8 +420,22 @@ def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
             if kind == "session":
                 _add(summary.cwds, record.get("cwd"))
                 continue
+            if kind == "turn/start":
+                waiting = []
+            elif kind in WORK_RECORDS and waiting is not None:
+                for stamp in waiting:
+                    _note_time(summary, stamp)
+                waiting = None
             if kind not in SETUP_RECORDS:
-                _note_time(summary, record.get("time"))
+                if waiting is None:
+                    _note_time(summary, record.get("time"))
+                else:
+                    waiting.append(record.get("time"))
+            if kind == "turn/end" and waiting is not None:
+                reason = data.get("reason") if isinstance(data.get("reason"), dict) else {}
+                for stamp in waiting:
+                    _note_time(summary, stamp, start=reason.get("kind") != "error")
+                waiting = None
             if kind == "request/header":
                 # The settings of the request: the model and its reasoning effort level.
                 header = data.get("header") if isinstance(data.get("header"), dict) else {}
@@ -444,6 +470,9 @@ def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
                 summary.actions.append((source, _block_text(message.get("content"))))
             elif kind == "tool/ptc-dispatch":
                 summary.actions.append((source, _block_text(data.get("content"))))
+        # A log that stops in the middle of a turn: the result of the request is not known.
+        for stamp in waiting or []:
+            _note_time(summary, stamp)
     return summary
 
 
@@ -512,7 +541,8 @@ def find_logs(room: Path, home: Path | None = None) -> list[Path]:
     directory for each conversation, and its log gives no work directory. The start
     prompt of a room names the room, thus a conversation whose first user message
     contains the path of the room is a session of that room. Cursor keeps one
-    directory for each work directory. DeepSeek Harness keeps all its sessions in one
+    directory for each work directory. Since version 3.36, its name is Grok Build, and it
+    keeps them in ``~/.grok/agent-host-daemon``. DeepSeek Harness keeps all its sessions in one
     tree, and the first record of a session gives its work directory.
     """
     home = home or Path.home()
@@ -545,10 +575,12 @@ def find_logs(room: Path, home: Path | None = None) -> list[Path]:
                     break
 
     cursor_root = Path(os.environ.get("CURSOR_CONFIG_DIR") or home / ".cursor") / "projects"
-    if cursor_root.is_dir():
+    for root in (cursor_root, home / ".grok" / "agent-host-daemon" / "projects"):
+        if not root.is_dir():
+            continue
         # The name of a project directory is the work directory with "-" for each other character.
         key = _cursor_key(str(room))
-        for project in sorted(cursor_root.iterdir()):
+        for project in sorted(root.iterdir()):
             if project.is_dir() and _cursor_key(project.name) == key:
                 found.extend(sorted((project / "agent-transcripts").rglob("*.jsonl")))
 
@@ -587,8 +619,9 @@ def equivalent_cost(tokens: dict[str, int], models: list[str], prices: dict[str,
     if len(models) != 1:
         return None
     # A key applies to the same model id, and to an id that continues with "-". The longest key wins.
-    model = models[0]
-    matches = [name for name in prices if model == name or model.startswith(name + "-")]
+    # Capital letters make no difference: a provider can write "minimax-m4" for "MiniMax-M4".
+    model = models[0].lower()
+    matches = [name for name in prices if model == name.lower() or model.startswith(name.lower() + "-")]
     if not matches:
         return None
     price = dict(prices[max(matches, key=len)])

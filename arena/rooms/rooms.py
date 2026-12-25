@@ -598,8 +598,9 @@ def model_check(run: dict, telemetry: dict) -> str | None:
     if not declared or not by_model:
         return None
     main = max(by_model, key=lambda name: sum(by_model[name].values()))
-    # A log can give the id with a date or with the effort level at its end.
-    if main == declared or main.startswith(declared + "-"):
+    # A log can give the id with a date or with the effort level at its end. A provider can
+    # write the same id with other capital letters.
+    if main.lower() == declared.lower() or main.lower().startswith(declared.lower() + "-"):
         return None
     return f"the session used the model {main}, but the room is for the model {declared}"
 
@@ -614,6 +615,8 @@ def effort_check(run: dict, telemetry: dict) -> str | None:
     The operator selects the level in the AI tool by hand. Claude Code and Codex write
     the level into the session log. Antigravity puts it at the end of the model id.
     The comparison uses the model with the most tokens. A log without a level gives None.
+    The end of the model id counts only if the log has no other level and if the id is not
+    the id of the room: the name of a model can end with such a word, for example "qwen4-max".
     """
     declared = str(run.get("effort") or "").lower()
     by_model = telemetry.get("tokens_by_model") or {}
@@ -622,7 +625,7 @@ def effort_check(run: dict, telemetry: dict) -> str | None:
     main = max(by_model, key=lambda name: sum(by_model[name].values()))
     seen = {str(level).lower() for level in (telemetry.get("efforts_by_model") or {}).get(main, [])}
     last = main.rsplit("-", 1)[-1].lower()
-    if last in EFFORT_LEVELS:
+    if not seen and last in EFFORT_LEVELS and main.lower() != str(run.get("model_id") or "").lower():
         seen.add(last)
     if not seen or seen == {declared}:
         return None

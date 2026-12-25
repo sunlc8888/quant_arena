@@ -59,7 +59,7 @@ contestants:
   # --- Models that run on this machine, in DeepSeek Harness. They have no cost. The id
   # of each model in the session log is not known, thus the platform does not compare it.
   local-v4.1-flash-1214: {tool: deepseek-harness, model: "DeepSeek V4.1 Flash 1214 (local)", local: true}
-  local-qwen4-35b: {tool: deepseek-harness, model: "Qwen4 35B (local)", local: true}
+  # The operator removed the local model Qwen4 35B on 2026-12-25. The connection to its server was not stable.
   local-muse-1.5-30b: {tool: deepseek-harness, model: "Muse 1.5 30B (local)", local: true}
 
 # Price table for the equivalent cost of a run.
