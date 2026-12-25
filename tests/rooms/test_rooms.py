@@ -198,6 +198,41 @@ def test_late_freeze_uses_the_last_passing_snapshot_before_the_deadline(tmp_path
     assert run["labels"] == [labels.TIMEOUT, labels.INTERRUPTED]
 
 
+def test_a_late_freeze_of_a_run_that_ended_in_time_uses_strategy_py(tmp_path: Path) -> None:
+    paths = make_paths(tmp_path)
+
+    def frozen_run(number: int, last_message: float, last_change: float) -> dict:
+        room = new_room(paths, run=number)
+        start_room(paths, room, now=T0)
+        add_backtest(room, 1, minutes(20), ok=True, code="VERSION = 1\n")
+        (room / "strategy.py").write_text("VERSION = 2  # the last change, without a backtest\n", encoding="utf-8")
+        os.utime(room / "strategy.py", (minutes(last_change).timestamp(),) * 2)
+        records = [
+            {
+                "type": "assistant",
+                "cwd": str(room),
+                "timestamp": moment.isoformat().replace("+00:00", "Z"),
+                "message": {"id": f"m{index}", "model": "claude-x", "usage": {"input_tokens": 1, "output_tokens": 1}, "content": []},
+            }
+            for index, moment in enumerate([T0, minutes(last_message)])
+        ]
+        log = tmp_path / f"session_{number}.jsonl"
+        log.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+        # The operator freezes the room the next morning.
+        return read_run(freeze_room(paths, room, session_logs=[log], now=minutes(600)))
+
+    in_time = frozen_run(1, last_message=30, last_change=25)
+    assert in_time["final_strategy"] == "strategy.py" and in_time["labels"] == []
+    assert (in_time["finished_utc"], in_time["duration_seconds"]) == (minutes(30).isoformat(), 1800)
+    # The session continued after the deadline.
+    late = frozen_run(2, last_message=70, last_change=25)
+    assert late["final_strategy"] == "logs/strategy_0001.py" and late["labels"] == [labels.TIMEOUT]
+    # The session ended in time, but a process changed the strategy after the deadline.
+    changed = frozen_run(3, last_message=30, last_change=65)
+    assert changed["final_strategy"] == "logs/strategy_0001.py" and changed["labels"] == [labels.TIMEOUT]
+    assert changed["duration_seconds"] == 3900
+
+
 def test_late_freeze_without_a_passing_snapshot_has_no_final_strategy(tmp_path: Path) -> None:
     paths = make_paths(tmp_path)
     room = new_room(paths)

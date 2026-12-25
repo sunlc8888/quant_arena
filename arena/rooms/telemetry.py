@@ -374,6 +374,22 @@ def _block_text(content: object) -> str:
     return "\n".join(block["text"] for block in blocks if isinstance(block, dict) and isinstance(block.get("text"), str))
 
 
+# The records of DeepSeek Harness that show the setup of a session, not its work. The operator
+# can open a session and select the model a long time before the first message.
+SETUP_RECORDS = frozenset(
+    {
+        "session",
+        "permission/preset",
+        "sandbox/mode",
+        "approval/policy",
+        "command/run",
+        "command/done",
+        "model/selection",
+        "agent/inbox/spliced",
+    }
+)
+
+
 def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
     """Read DeepSeek Harness session logs (``session.v4.jsonl.zstd``).
 
@@ -391,9 +407,9 @@ def parse_deepseek_harness(paths: list[Path]) -> SessionSummary:
             source = f"{path.name}:{number}"
             if kind == "session":
                 _add(summary.cwds, record.get("cwd"))
-                _note_time(summary, record.get("createdAt"))
                 continue
-            _note_time(summary, record.get("time"))
+            if kind not in SETUP_RECORDS:
+                _note_time(summary, record.get("time"))
             if kind == "request/header":
                 # The settings of the request: the model and its reasoning effort level.
                 header = data.get("header") if isinstance(data.get("header"), dict) else {}
@@ -436,8 +452,10 @@ def session_time_range(path: Path) -> tuple[datetime | None, datetime | None]:
 
     The times come from the records. A Cursor log has no time in its records. For such
     a log, the result is the time when the file started and the time of its last change.
+    The setup records of DeepSeek Harness count only if the log has no other record.
     """
     first = last = None
+    setup: list[datetime] = []
     records = 0
     for _, record in _records(path):
         records += 1
@@ -452,8 +470,13 @@ def session_time_range(path: Path) -> tuple[datetime | None, datetime | None]:
                 continue
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
+        if record.get("type") in SETUP_RECORDS:
+            setup.append(moment)
+            continue
         first = moment if first is None or moment < first else first
         last = moment if last is None or moment > last else last
+    if first is None and setup:
+        return min(setup), max(setup)
     if first is None and records:
         try:
             status = path.stat()

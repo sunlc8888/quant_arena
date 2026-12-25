@@ -127,7 +127,7 @@ def test_a_run_gets_a_new_score_without_a_backtest(tmp_path: Path, monkeypatch: 
     # In-sample Sharpe: (1.0 + 3.0) / 2 = 2.0. The out-of-sample segment keeps 2.0 / 2.0 of it.
     assert record["score"]["items"] == {"annual_return": 12.5, "max_drawdown": 12.5, "sharpe": 17.8571, "consistency": 25.0}
     assert new["total_score"] == record["score"]["total"] == pytest.approx(67.8571)
-    assert new["scoring_version"] == record["scoring_version"] == SCORING_VERSION == 4
+    assert new["scoring_version"] == record["scoring_version"] == SCORING_VERSION == 5
     assert len(record["score_range"]["scores"]) == 2000 and record["score_range"]["low"] <= record["score_range"]["high"]
     # The labels, the metrics, and the audit metrics stay as they are.
     assert new["labels"] == ["✅ 完全合规"]

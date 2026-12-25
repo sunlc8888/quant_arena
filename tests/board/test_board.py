@@ -17,6 +17,7 @@ from arena.board_data import participant_table
 from arena.board_data import participant_win_probability
 from arena.board_data import read_text
 from arena.board_data import runs_table
+from arena.board_data import work_minutes
 from arena.board_data import win_probability
 from arena.config import REPO_ROOT
 from arena.config import Paths
@@ -75,6 +76,13 @@ def results(tmp_path: Path) -> Paths:
     add_run(root, "tool-m3-high__run1", score=None, run_labels=[], equity=[], model="m3")  # frozen, not evaluated
     add_run(root, "_baseline_flat", score=0.0, run_labels=["⚠️ 低活跃度"], equity=[100.0, 100.0], baseline=True)
     return Paths(tmp_path / "data", tmp_path / "sealed", tmp_path / "rooms", root)
+
+
+def test_work_minutes_use_the_end_of_the_session() -> None:
+    run = {"started_utc": "2026-12-24T09:00:00+00:00", "duration_seconds": 36000, "telemetry": {"last_utc": "2026-12-24T09:12:00Z"}}
+    assert work_minutes(run) == 12.0
+    # A log without times: the record of the freeze gives the time.
+    assert work_minutes({**run, "telemetry": {"last_utc": None}}) == 600.0
 
 
 def test_runs_table(results: Paths) -> None:

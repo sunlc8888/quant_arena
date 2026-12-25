@@ -111,10 +111,10 @@ def test_deepseek_harness_log(tmp_path: Path) -> None:
     assert texts[2:] == ["objective 0.5", "done"]  # an attached file is not text
     assert not any("web_fetch" in text for text in texts)  # the tool list of the AI tool is not an action
     # The times of this log are counts of milliseconds.
-    expected = [datetime.fromtimestamp((T0 + seconds * 1000) / 1000, UTC).isoformat() for seconds in (0, 8)]
+    expected = [datetime.fromtimestamp((T0 + seconds * 1000) / 1000, UTC).isoformat() for seconds in (1, 8)]
     assert [summary.first_utc, summary.last_utc] == expected
     first, last = session_time_range(log)
-    assert (last - first).total_seconds() == 8.0
+    assert (last - first).total_seconds() == 7.0  # the record that opens the session is not work
 
     prices = {"deepseek-flash": {"input": 0.3, "cache_read": 0.006, "cache_write": 0.3, "output": 1.2}}
     record = telemetry_record([summary], prices)
@@ -122,6 +122,21 @@ def test_deepseek_harness_log(tmp_path: Path) -> None:
     assert record["equivalent_cost_usd"] is None  # the small model has no price
     # (1200 * 0.3 + 1000 * 0.006 + 150 * 1.2) / 1e6
     assert record["equivalent_cost_by_model"]["deepseek-flash"] == pytest.approx(0.000546)
+
+
+def test_the_setup_of_a_harness_session_is_not_work(tmp_path: Path) -> None:
+    setup = [
+        {"type": "session", "version": 4, "id": "session-abc", "createdAt": T0 - 900_000, "cwd": "/rooms/c"},
+        {"type": "model/selection", "seq": 1, "time": T0 - 880_000, "data": {"model": "deepseek-flash"}},
+    ]
+    only_setup = write_compressed(tmp_path / "a" / "session.v4.jsonl.zstd", setup)
+    assert parse_logs([only_setup])[0].first_utc is None
+    first, last = session_time_range(only_setup)
+    assert (last - first).total_seconds() == 20.0
+
+    log = write_compressed(tmp_path / "b" / "session.v4.jsonl.zstd", setup + harness_records("/rooms/c")[1:])
+    assert parse_logs([log])[0].first_utc == datetime.fromtimestamp((T0 + 1000) / 1000, UTC).isoformat()
+    assert session_time_range(log)[0] == datetime.fromtimestamp((T0 + 1000) / 1000, UTC)
 
 
 def test_a_compressed_log_with_a_damaged_end_gives_its_first_records(tmp_path: Path) -> None:

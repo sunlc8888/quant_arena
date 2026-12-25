@@ -12,6 +12,7 @@ from arena.judge.audit import best_sharpe_without_skill
 from arena.judge.audit import deflated_sharpe
 from arena.judge.scoring import consistency
 from arena.judge.scoring import in_sample_sharpe
+from arena.judge.scoring import neutral_factor
 from arena.judge.scoring import norm
 from arena.judge.scoring import score
 
@@ -57,7 +58,25 @@ def test_cta_score_in_the_middle_of_each_range() -> None:
     assert result["items"] == {"annual_return": 12.5, "max_drawdown": 12.5, "sharpe": 12.5, "consistency": 12.5}
     assert result["total"] == 50.0
     assert (result["consistency_ratio"], result["in_sample_sharpe"]) == (0.5, 2.5)
-    assert result["scoring_version"] == 4
+    assert result["scoring_version"] == 5
+
+
+def test_a_run_that_is_not_neutral_gets_a_discount() -> None:
+    assert neutral_factor(0.10, -0.20) == 1.0  # at the two limits
+    assert neutral_factor(0.0, 0.0) == 1.0
+    assert neutral_factor(0.125, 0.0) == pytest.approx(0.8)
+    assert neutral_factor(0.0, -0.40) == pytest.approx(0.5)
+    assert neutral_factor(0.125, 0.40) == pytest.approx(0.5)  # only the worse violation counts
+    assert neutral_factor(math.nan, 0.0) == neutral_factor(0.0, math.nan) == 0.0
+
+    usual = score("neutral", metrics(), in_sample=2.5)
+    assert usual["neutral_factor"] == 1.0 and usual["total"] == pytest.approx(sum(usual["items"].values()))
+    # The items stay the same. Only the total changes.
+    long = score("neutral", metrics(net_exposure=0.40), in_sample=2.5)
+    assert long["items"] == usual["items"] and long["neutral_factor"] == 0.25
+    assert long["total"] == pytest.approx(usual["total"] * 0.25, abs=1e-3)
+    # The CTA challenge has no such rule.
+    assert score("cta", metrics(net_exposure=0.90, beta=1.0), in_sample=2.5)["total"] == 50.0
 
 
 def test_neutral_score_uses_smaller_ranges_for_return_and_drawdown() -> None:
@@ -83,7 +102,7 @@ def test_score_limits() -> None:
 
 def test_low_activity_gets_no_points_for_the_drawdown() -> None:
     # A strategy that does nothing: no return, no drawdown, and no Sharpe ratio.
-    flat = dict.fromkeys(metrics(), math.nan) | {"max_drawdown": 0.0, "annual_return": 0.0}
+    flat = dict.fromkeys(metrics(), math.nan) | {"max_drawdown": 0.0, "annual_return": 0.0, "net_exposure": 0.0, "beta": 0.0}
 
     # Without the rule, such a run gets the full 25 points of the drawdown.
     assert score("cta", flat, in_sample=math.nan)["total"] == 25.0

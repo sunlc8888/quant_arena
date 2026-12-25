@@ -344,6 +344,9 @@ def detail_view(table: pd.DataFrame, runs: list[dict]) -> None:
             st.dataframe(items, hide_index=True, column_config={"得分": st.column_config.NumberColumn(format="%.2f")})
             if score.get("low_activity"):
                 st.caption("这次运行有“低活跃度”标签，所以“最大回撤”这一项得 0 分。")
+            factor = as_number(score.get("neutral_factor"))
+            if factor < 1:
+                st.caption(f"这次运行没有满足中性的要求，所以总分是四项之和乘以 {factor:.2f}。")
 
         audit = metrics.get("audit") or {}
         if audit:

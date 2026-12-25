@@ -494,13 +494,30 @@ def passing_snapshots(room: Path, before: datetime | None = None) -> list[str]:
     return found
 
 
-def select_final_strategy(room: Path, deadline: datetime, frozen: datetime) -> tuple[str | None, bool]:
+def work_end(log_files: list[Path], strategy: Path, frozen: datetime) -> datetime:
+    """Return the time when the work of a run ended. It is never later than the freeze.
+
+    The operator can freeze a room hours after the AI tool stopped. The last record of the
+    session logs shows the real end. A process that the session started can change
+    ``strategy.py`` after that record, thus the time of the last change of this file counts
+    too. Without a session log the end is not known, and the result is the freeze time.
+    """
+    times = [session_time_range(path)[1] for path in log_files]
+    known = [moment for moment in times if moment is not None]
+    if not known or len(known) < len(times):
+        return frozen
+    if strategy.is_file():
+        known.append(datetime.fromtimestamp(strategy.stat().st_mtime, UTC))
+    return min(frozen, max(known))
+
+
+def select_final_strategy(room: Path, deadline: datetime, ended: datetime) -> tuple[str | None, bool]:
     """Return the file that the final evaluation uses, and whether the run was late.
 
-    A run that the operator froze in time uses ``strategy.py``. A late run uses the
-    newest snapshot of a backtest that passed and that started before the deadline.
+    A run that ended in time uses ``strategy.py``. A late run uses the newest snapshot
+    of a backtest that passed and that started before the deadline.
     """
-    if frozen <= deadline:
+    if ended <= deadline:
         # A link is not a strategy file: its text is not in the frozen room.
         strategy = room / "strategy.py"
         return ("strategy.py" if strategy.is_file() and not strategy.is_symlink() else None), False
@@ -666,6 +683,7 @@ def freeze_room(
         log_files = current
 
     frozen = _now(now)
+    ended = work_end(log_files, room / "strategy.py", frozen)
     result.mkdir(parents=True)
     try:
         snapshot = result / "room"
@@ -681,7 +699,7 @@ def freeze_room(
         mirror.mkdir(parents=True, exist_ok=True)
         kept = restore_logs(snapshot / "logs", mirror)
         hits, telemetry, logs = scan_frozen(paths, result, room, copy_changed, platform_files_of(record), kept, record)
-        final, late = select_final_strategy(snapshot, deadline, frozen)
+        final, late = select_final_strategy(snapshot, deadline, ended)
 
         found = []
         if late:
@@ -703,7 +721,8 @@ def freeze_room(
             # The original directory of the room. A later scan compares the session logs with it.
             "room_path": str(room),
             "frozen_utc": frozen.isoformat(),
-            "duration_seconds": int((frozen - started).total_seconds()),
+            "finished_utc": ended.isoformat(),
+            "duration_seconds": max(0, int((ended - started).total_seconds())),
             "interrupted_declared": interrupted,
             "room_sha256": hash_directory(snapshot),
             "backtests": len(backtests),

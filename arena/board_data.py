@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +60,20 @@ def as_number(value: object) -> float:
     return {"inf": math.inf, "-inf": -math.inf}.get(value, math.nan) if isinstance(value, str) else math.nan
 
 
+def work_minutes(run: dict) -> float:
+    """Return the minutes from the start of a run to the end of its session.
+
+    An earlier version of the platform counted the time to the freeze. The operator can
+    freeze a room a long time after the end, thus the time of the session log comes first.
+    """
+    last = (run.get("telemetry") or {}).get("last_utc")
+    try:
+        gap = datetime.fromisoformat(last.replace("Z", "+00:00")) - datetime.fromisoformat(run["started_utc"])
+        return max(0.0, gap.total_seconds()) / 60.0
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return as_number(run.get("duration_seconds")) / 60.0
+
+
 def runs_table(runs: list[dict]) -> pd.DataFrame:
     """Return one row for each run, with the values that the leaderboard shows."""
     rows = []
@@ -88,7 +103,7 @@ def runs_table(runs: list[dict]) -> pd.DataFrame:
                 "test_max_drawdown": as_number(test.get("max_drawdown")),
                 "valid_sharpe": as_number(valid.get("sharpe")),
                 "objective": as_number(metrics.get("objective")),
-                "duration_min": as_number(run.get("duration_seconds")) / 60.0,
+                "duration_min": work_minutes(run),
                 "backtest_min": as_number(run.get("backtest_seconds")) / 60.0,
                 "backtests": as_number(run.get("backtests")),
                 "cost_usd": as_number(telemetry.get("equivalent_cost_usd")),

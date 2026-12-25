@@ -5,6 +5,9 @@ ratio, and the agreement between the in-sample results and the out-of-sample res
 The first three use only the out-of-sample segment. The score has no item for the
 trading cost: the results of a backtest are net of all costs already.
 
+In a market-neutral challenge, the total gets a discount if the strategy is not neutral
+out of the sample. The operator set this rule on 2026-12-25, before the first neutral run.
+
 The contestant models do not see this formula. If the formula changes, increase
 SCORING_VERSION. The saved equity lets the platform calculate the score again without
 a new backtest.
@@ -14,7 +17,10 @@ from __future__ import annotations
 
 import math
 
-SCORING_VERSION = 4
+from arena.judge.labels import MAX_NEUTRAL_BETA
+from arena.judge.labels import MAX_NEUTRAL_NET_EXPOSURE
+
+SCORING_VERSION = 5
 
 # (points, lower limit, upper limit). A value at the lower limit or below gets 0 points.
 SHARPE = (25.0, -0.5, 3.0)
@@ -67,6 +73,22 @@ def consistency(test_sharpe: float, in_sample: float) -> float:
     return min(1.0, test_sharpe / max(base, 1.0))
 
 
+def neutral_factor(net_exposure: float, beta: float) -> float:
+    """Return the part of the total that a run of a market-neutral challenge keeps, from 0 to 1.
+
+    Each limit of the task gives a ratio: the limit divided by the real value. A value
+    within its limit gives 1. The result is the smaller of the two ratios, thus only the
+    worse of the two violations counts. A value that is not a number gives 0.
+    """
+    ratios = [1.0]
+    for value, limit in ((net_exposure, MAX_NEUTRAL_NET_EXPOSURE), (beta, MAX_NEUTRAL_BETA)):
+        if math.isnan(value):
+            return 0.0
+        if abs(value) > limit:
+            ratios.append(limit / abs(value))
+    return min(ratios)
+
+
 def score(kind: str, test: dict[str, float], in_sample: float, low_activity: bool = False) -> dict[str, object]:
     """Return the points of each item and the total.
 
@@ -76,6 +98,8 @@ def score(kind: str, test: dict[str, float], in_sample: float, low_activity: boo
     A run with low activity gets no points for the maximum drawdown. Without this rule,
     a strategy that does nothing gets the full points of that item, because it has no
     drawdown.
+
+    In a market-neutral challenge, ``neutral_factor`` multiplies the sum of the items.
     """
     kept = consistency(test["sharpe"], in_sample)
     items = {
@@ -86,10 +110,12 @@ def score(kind: str, test: dict[str, float], in_sample: float, low_activity: boo
     }
     if low_activity:
         items["max_drawdown"] = 0.0
+    factor = neutral_factor(test["net_exposure"], test["beta"]) if kind == "neutral" else 1.0
     return {
         "scoring_version": SCORING_VERSION,
-        "total": round(sum(items.values()), 4),
+        "total": round(sum(items.values()) * factor, 4),
         "items": {name: round(value, 4) for name, value in items.items()},
+        "neutral_factor": round(factor, 6),
         "consistency_ratio": round(kept, 6),
         "in_sample_sharpe": round(in_sample, 6) if math.isfinite(in_sample) else None,
         "low_activity": low_activity,
