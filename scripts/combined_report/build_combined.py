@@ -22,7 +22,7 @@ import math
 import re
 import sys
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -34,8 +34,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
 from arena.board_data import _pair_table, as_number, sample_scores, work_minutes
-from arena.judge import labels as judge_labels
-from arena.judge.scoring import ANNUAL_RETURN, CONSISTENCY, MAX_DRAWDOWN, SCORING_VERSION, SHARPE, in_sample_sharpe
+from arena.judge.scoring import ANNUAL_RETURN, MAX_DRAWDOWN, SCORING_VERSION, in_sample_sharpe
 
 RESULTS_ROOT = Path.home() / "quant_arena_results"
 CTA_HTML_SRC = REPO / "reports" / "cta_final_report_v3.html"
@@ -68,12 +67,6 @@ def model_family(name: str) -> str:
     if "deepseek" in n:
         return "deepseek"
     return "other"
-
-
-def is_alarm_run(run: dict) -> bool:
-    # After the 2026-12-26 CTA reruns, zero runs are excluded from ranking.
-    # For Neutral, local-muse-1.5-30b__run1 was manually reviewed (only read docs before timer) and stays ranked.
-    return False
 
 
 def is_deepseek_run(run: dict) -> bool:
@@ -163,10 +156,6 @@ def fmt_signed_zero_pct(val_frac: float, digits: int = 2) -> str:
     return f"{pct:+.{digits}f}%"
 
 
-def fmt_money(val: float) -> str:
-    return f"{val:+,.0f}"
-
-
 def color_bg(kind: str, strength: float = 0.22) -> str:
     if kind == "blue":
         return f"background:rgba(37,125,224,{strength:.3f})"
@@ -182,15 +171,6 @@ def heat_bg(val: float, scale: float) -> str:
         return ""
     alpha = min(0.46, max(0.05, abs(val) / scale * 0.44))
     rgb = "37,125,224" if val > 0 else "220,60,61"
-    return f"background:rgba({rgb},{alpha:.3f})"
-
-
-def prob_bg(p: float) -> str:
-    dist = abs(p - 0.5)
-    if dist < 0.015:
-        return ""
-    alpha = min(0.46, max(0.04, dist / 0.5 * 0.46))
-    rgb = "37,125,224" if p > 0.5 else "220,60,61"
     return f"background:rgba({rgb},{alpha:.3f})"
 
 
@@ -638,7 +618,7 @@ def build_archive_html(all_runs: list[dict], cta_cores: dict, neu_cores: dict) -
         grok_note = "（日志无时间戳，按文件修改时间计）" if r["model"] == "Grok 4.7" else ""
         nf_note = f" × 中性折扣 {nf:.3f}" if abs(nf - 1.0) > 1e-6 else ""
         raw_lbl = "、".join(r.get("labels") or [])
-        note_html = f'<div class="runnote{" alarm" if is_alarm_run(r) else ""}">{esc(p_tip)}</div>' if p_tip else ""
+        note_html = f'<div class="runnote">{esc(p_tip)}</div>' if p_tip else ""
 
         def seg_row(label: str, fn) -> str:
             vals = [fn(segs[s]) for s in ("train", "valid", "test")]
@@ -705,7 +685,7 @@ def main() -> None:
     syms = list(cta_cfg["instruments"].keys())
 
     # Valid lists
-    cta_valid = [r for r in cta_runs.values() if not is_alarm_run(r)]
+    cta_valid = list(cta_runs.values())
     neu_valid = list(neu_runs.values())
 
     # 21 models summary
@@ -713,7 +693,7 @@ def main() -> None:
     model_rows = []
     for mk in all_keys:
         c_all = [r for r in cta_runs.values() if r["name"].split("__")[0] == mk]
-        c_val = sorted([r for r in c_all if not is_alarm_run(r)], key=lambda r: r["run"])
+        c_val = sorted(c_all, key=lambda r: r["run"])
         n_val = sorted([r for r in neu_runs.values() if r["name"].split("__")[0] == mk], key=lambda r: r["run"])
         disp = (c_all[0]["model"] if c_all else n_val[0]["model"])
         tool = (c_all[0]["tool"] if c_all else n_val[0]["tool"])
@@ -832,8 +812,8 @@ def main() -> None:
 
     # Reproducibility stats
     def repro_vector(runs_map: dict[str, dict]) -> list[tuple[str, float]]:
-        d1 = {r["name"].split("__")[0]: r for r in runs_map.values() if r["run"] == 1 and not is_alarm_run(r)}
-        d2 = {r["name"].split("__")[0]: r for r in runs_map.values() if r["run"] == 2 and not is_alarm_run(r)}
+        d1 = {r["name"].split("__")[0]: r for r in runs_map.values() if r["run"] == 1}
+        d2 = {r["name"].split("__")[0]: r for r in runs_map.values() if r["run"] == 2}
         ms = sorted(d2.keys())
         items = [
             ("样本内 Sharpe", lambda r: in_sample_sharpe(r["metrics"]["segments"]["train"]["sharpe"], r["metrics"]["segments"]["valid"]["sharpe"])),
@@ -853,8 +833,8 @@ def main() -> None:
 
     # Within-model SD
     def within_sd(runs_map: dict[str, dict]) -> tuple[float, float]:
-        d1 = {r["name"].split("__")[0]: r["metrics"]["score"]["total"] for r in runs_map.values() if r["run"] == 1 and not is_alarm_run(r)}
-        d2 = {r["name"].split("__")[0]: r["metrics"]["score"]["total"] for r in runs_map.values() if r["run"] == 2 and not is_alarm_run(r)}
+        d1 = {r["name"].split("__")[0]: r["metrics"]["score"]["total"] for r in runs_map.values() if r["run"] == 1}
+        d2 = {r["name"].split("__")[0]: r["metrics"]["score"]["total"] for r in runs_map.values() if r["run"] == 2}
         diffs = [d2[m] - d1[m] for m in d2]
         return math.sqrt(np.mean([d * d / 2.0 for d in diffs])), float(np.mean(np.abs(diffs)))
 
@@ -1018,7 +998,7 @@ def main() -> None:
     ds_off_notes = []
     for ch_lbl, rm in (("CTA", cta_runs), ("中性", neu_runs)):
         for r in sorted(rm.values(), key=lambda x: x["name"]):
-            if is_deepseek_run(r) and not is_alarm_run(r):
+            if is_deepseek_run(r):
                 ps = peak_share(r)
                 c = r["telemetry"]["equivalent_cost_usd"]
                 ds_off_notes.append(f"{r['model']} {ch_lbl} R{r['run']}（${c:.2f}，{'低谷约半价' if ps == 0 else '高峰原价'}）")

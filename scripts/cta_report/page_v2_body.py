@@ -466,22 +466,6 @@ def contestant_table() -> str:
     )
 
 
-def single_table() -> str:
-    rows = []
-    for run in runs:
-        if run["contestant"] in second_models:
-            continue
-        rng = run["metrics"].get("score_range") or {}
-        rows.append(
-            f'<tr><th><a href="#run-{rank_of[run["name"]]}">{esc(display_name(run))}</a></th><td class="strong">{scores[run["name"]]:.2f}</td>'
-            f'<td>{text(number(rng.get("low")), ".0f")} 到 {text(number(rng.get("high")), ".0f")}</td><td>{rank_of[run["name"]]}</td><td class="labels">{pills(run)}</td></tr>'
-        )
-    return (
-        '<table class="overview num"><thead><tr><th>参赛模型</th><th>第一轮的总分</th><th>总分的范围</th><th>第一轮的名次</th><th>标签</th></tr></thead>'
-        f'<tbody>{"".join(rows)}</tbody></table>'
-    )
-
-
 # ---- the approximate ranking of the models: the mean total of the runs of each model
 second_of = {b["contestant"]: b for _, b in pairs2}
 TIERS = ((60, "第一档", "平均 60 分以上"), (45, "第二档", "45 到 60 分"), (30, "第三档", "30 到 45 分"), (-1000, "第四档", "30 分以下"))

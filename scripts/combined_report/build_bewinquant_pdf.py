@@ -79,16 +79,6 @@ def brand_logo_html() -> str:
     )
 
 
-def extract_block(src: str, start_marker: str, end_marker: str) -> str:
-    i = src.find(start_marker)
-    if i == -1:
-        raise RuntimeError(f"Missing start marker: {start_marker!r}")
-    j = src.find(end_marker, i)
-    if j == -1:
-        raise RuntimeError(f"Missing end marker: {end_marker!r}")
-    return src[i:j]
-
-
 def extract_element_by_tag(src: str, start_idx: int, tag: str) -> tuple[str, int]:
     """Return balanced <tag ...>...</tag> starting at start_idx."""
     open_re = re.compile(rf"<{tag}\b[^>]*>", re.I)

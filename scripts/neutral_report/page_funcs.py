@@ -462,22 +462,6 @@ def contestant_table() -> str:
     )
 
 
-def single_table() -> str:
-    rows = []
-    for run in runs:
-        if run["contestant"] in second_models:
-            continue
-        rng = run["metrics"].get("score_range") or {}
-        rows.append(
-            f'<tr><th><a href="#run-{rank_of[run["name"]]}">{esc(display_name(run))}</a></th><td class="strong">{scores[run["name"]]:.2f}</td>'
-            f'<td>{text(number(rng.get("low")), ".0f")} 到 {text(number(rng.get("high")), ".0f")}</td><td>{rank_of[run["name"]]}</td><td class="labels">{pills(run)}</td></tr>'
-        )
-    return (
-        '<table class="overview num"><thead><tr><th>参赛模型</th><th>第一轮的总分</th><th>总分的范围</th><th>第一轮的名次</th><th>标签</th></tr></thead>'
-        f'<tbody>{"".join(rows)}</tbody></table>'
-    )
-
-
 # ---- the approximate ranking of the models: the mean total of the runs of each model
 second_of = {b["contestant"]: b for _, b in pairs2}
 TIERS = ((45, "第一档", "平均 45 分以上"), (30, "第二档", "30 到 45 分"), (15, "第三档", "15 到 30 分"), (-1000, "第四档", "15 分以下"))
@@ -577,7 +561,6 @@ def beats(first: dict, second: dict) -> float:
 
 for index, item in enumerate(ranked):
     item["next"] = beats(item, ranked[index + 1]) if index + 1 < len(ranked) else math.nan
-neon_over = [beats(ranked[0], item) for item in tier_members[1]]
 merged_pairs = [(a, b, beats(a, b)) for i, a in enumerate(ranked) for b in ranked[i + 1 :]]
 merged_stable = [pair for pair in merged_pairs if pair[2] >= 0.95 or pair[2] <= 0.05]
 two_runs = [item for item in ranked if len(item["values"]) == 2]
@@ -759,7 +742,6 @@ if funding_pays2:
         funding_pays2_text += "但是 " + "、".join(
             f'{display_name(row["run"])} 的多空毛利合计是 {row["gross"]:+,.0f} USDT，净利润是 {row["net"]:+,.0f} USDT' for row in losers
         ) + "。资金费收入没有抵消两侧的亏损。"
-short_only2 = [display_name(row["run"]) for row in profit_r2 if row["long"] < 0 < row["short"]]
 
 # ---- the quarters of the second round
 quarter2 = pd.DataFrame({run["name"]: quarter_returns(run["directory"]) for run in order2})

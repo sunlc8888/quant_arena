@@ -34,9 +34,6 @@ swap("""("标签", " ".join(run.get("labels") or [])),""", """("标签", " ".joi
 swap("def display_name(run: dict) -> str:", 'runs2 = [run for run in runs if run.get("run") == 2]\nruns = [run for run in runs if run.get("run") != 2]\n\n\ndef display_name(run: dict) -> str:')
 head, rest = source.split('page = f"""<!DOCTYPE html>', 1)
 _, tail = rest.split('OUTPUT.parent.mkdir', 1)
-final_page = part("final_page.py")
-marker = "top = [display_name(run) for run in runs[:4]]"
-assert final_page.count(marker) == 1
-source = (head + part("round2.py") + "\n" + final_page.split(marker, 1)[0] + "\n"
+source = (head + part("round2.py") + "\n" + part("final_page.py") + "\n"
           + part("page_funcs.py") + "\n" + part("page_text.py") + "\nOUTPUT.parent.mkdir" + tail)
 OUTPUT.write_text(source, encoding="utf-8")

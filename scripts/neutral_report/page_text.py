@@ -73,7 +73,6 @@ short_share2 = short_sum2 / (long_sum2 + short_sum2)
 funding_income1 = sum(1 for row in profit_r1 if row["funding"] > 0)
 funding_income2 = sum(1 for row in profit_r2 if row["funding"] > 0)
 worst_q = int(np.argmin(quarter_positive.to_numpy()))
-best_q = int(np.argmax(quarter_positive.to_numpy()))
 quarter_plain = [name.rstrip("*") for name in quarter_names]
 down_q = [i for i, v in enumerate(quarter_equal) if float(v) < 0 and i != len(quarter_equal) - 1]
 up_q = [i for i, v in enumerate(quarter_equal) if float(v) > 0]
@@ -84,7 +83,6 @@ example_factor = number(example_metrics["score"]["neutral_factor"])
 example_sum = sum(number(example_items[key]) for key, _ in ITEMS)
 example_net = number(example_metrics["segments"]["test"]["net_exposure"])
 example_beta = number(example_metrics["segments"]["test"]["beta"])
-moved_runs_1 = {name: change for name, change in moved_1}
 # The market of each quarter of the out-of-sample segment. The last quarter has two months only.
 market_text = "，".join(
     f'{quarter_plain[i]}{"（只有 10 月和 11 月）" if i == len(quarter_equal) - 1 else ""}{"上涨" if float(value) > 0 else "下跌"} {abs(float(value)):.0%}'

@@ -1,5 +1,4 @@
 # ---------------------------------------------------------------- the second round: twelve models ran again
-from math import comb
 
 
 def total_of(run: dict) -> float:
@@ -136,30 +135,6 @@ speed_all = tuple(
     sum(number(pair[i].get("backtest_seconds")) for pair in pairs2) / sum(int(pair[i].get("backtests") or 0) for pair in pairs2) for i in (0, 1)
 )
 local_start = sorted((datetime.fromisoformat(b["started_utc"]) + pd.Timedelta(hours=8)).strftime("%H:%M") for _, b in pairs2)
-
-
-# The dumbbell chart: the two totals of each model.
-def pair_chart() -> str:
-    width, left, right, step, top = 960, 250, 124, 34, 34
-    height = top + step * len(pairs2) + 28
-    x = lambda value: left + (width - left - right) * value / 100  # noqa: E731
-    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{PAIRS} 个模型两轮的总分">']
-    parts.append(f'<text class="tick" x="{width - right + 20}" y="16">两轮平均</text>')
-    for tick in range(0, 101, 20):
-        parts.append(f'<line class="{"axis" if tick == 0 else "grid"}" x1="{x(tick):.1f}" x2="{x(tick):.1f}" y1="{top - 10}" y2="{height - 24}"/>')
-        parts.append(f'<text class="tick" x="{x(tick):.1f}" y="{height - 8}" text-anchor="middle">{tick}</text>')
-    for index, (a, b) in enumerate(pairs2):
-        y = top + step * index + 8
-        v1, v2 = total_of(a), total_of(b)
-        tip = f"{display_name(a)}：第一轮 {v1:.2f}，第二轮 {v2:.2f}，相差 {v2 - v1:+.2f}，平均 {(v1 + v2) / 2:.2f}"
-        parts.append(f'<g class="mark" data-tip="{esc(tip)}"><rect class="hit" x="0" y="{y - step / 2:.1f}" width="{width}" height="{step}"/>')
-        parts.append(f'<text class="rowname" x="{left - 14}" y="{y + 4}" text-anchor="end">{index + 1}. {esc(display_name(a))}</text>')
-        parts.append(f'<line class="link" x1="{x(v1):.1f}" x2="{x(v2):.1f}" y1="{y}" y2="{y}"/>')
-        parts.append(f'<circle class="end own" cx="{x(v1):.1f}" cy="{y}" r="6"/><circle class="end second" cx="{x(v2):.1f}" cy="{y}" r="6"/>')
-        for value, is_low in ((v1, v1 <= v2), (v2, v2 < v1)):
-            parts.append(f'<text class="pointname" x="{x(value) + (-11 if is_low else 11):.1f}" y="{y + 4}" text-anchor="{"end" if is_low else "start"}">{value:.1f}</text>')
-        parts.append(f'<text class="endlabel" x="{width - right + 20}" y="{y + 4}">{(v1 + v2) / 2:.2f}</text></g>')
-    return f'<figure class="chart plain">{"".join(parts)}</svg><div class="tip" hidden></div></figure>'
 
 
 # The bars: the rank correlation of each measure between the two rounds.
@@ -388,7 +363,6 @@ name_of = lambda index: display_name(pairs2[index][0])  # noqa: E731
 widths = [number((run["metrics"].get("score_range") or {}).get("high")) - number((run["metrics"].get("score_range") or {}).get("low")) for pair in pairs2 for run in pair]
 verdicts = [VERSUS[b["name"]]["verdict"] for _, b in pairs2]
 apart = [index for index, p in enumerate(higher) if p >= 0.95 or p <= 0.05]
-nearest = max(range(len(higher)), key=lambda index: abs(higher[index] - 0.5))
 closest_pair = int(np.argmax(same_corr))
 in_sample_top = sorted(((in_sample(run), display_name(run), run["run"]) for pair in pairs2 for run in pair), reverse=True)
 print("ROUND2", dict(

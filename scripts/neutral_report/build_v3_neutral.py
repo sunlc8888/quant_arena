@@ -11,7 +11,6 @@ in the page, thus the file is much smaller.
 from __future__ import annotations
 
 import json
-import math
 import re
 from datetime import datetime
 from pathlib import Path

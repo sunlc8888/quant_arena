@@ -345,11 +345,6 @@ def profit_table() -> str:
 ITEMS = (("annual_return", "年化收益"), ("max_drawdown", "最大回撤"), ("sharpe", "Sharpe"), ("consistency", "一致性"))
 
 
-def points(name: str, *keys: str) -> float:
-    items = next(run for run in runs if run["name"] == name)["metrics"]["score"]["items"]
-    return sum(number(items[key]) for key in keys)
-
-
 # The stacked bars: how the four items make the total.
 def score_chart() -> str:
     rows = [(f"{i}. {display_name(run)}", run["metrics"]["score"]) for i, run in enumerate(runs, start=1)]
@@ -379,7 +374,6 @@ def score_chart() -> str:
     return f'<figure class="chart plain">{"".join(parts)}</svg><div class="tip" hidden></div></figure>'
 
 
-three = {name: points(name, "annual_return", "max_drawdown", "sharpe") for name in scores}
 print("KEY", dict(stable=len(stable), pairs=len(pairs), beaten=beaten, lost=lost, corr_train=round(corr_train, 2), corr_valid=round(corr_valid, 2),
     corr_work=round(corr_work, 2), corr_cost=round(corr_cost, 2), profitable=len(profitable), above_example=len(above_example), below_valid=len(below_valid),
     low=(len(low_turn), round(group_mean(low_turn), 1)), mid=(len(mid_turn), round(group_mean(mid_turn), 1)), high=(len(high_turn), round(group_mean(high_turn), 1)),
