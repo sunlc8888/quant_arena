@@ -17,14 +17,14 @@ def test_the_contestants_of_the_repository() -> None:
     prices = load_prices()
     tokens = {"input": 1_000_000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0, "output": 0}
 
-    assert len(contestants) == 20
+    assert len(contestants) == 21
     # All the contestants use the level xhigh, but three. Their tools do not have that level.
     efforts = {contestant.name: contestant.effort for contestant in contestants.values()}
     for name in ("gemini-carbon", "kimi-k3.1-pro", "glm-5.4"):
         assert efforts.pop(name) == "high", name
     assert set(efforts.values()) == {"xhigh"}
-    # The names give 20 different room directories.
-    assert len({room_name(c.tool, c.model, 1, c.name) for c in contestants.values()}) == 20
+    # The names give 21 different room directories.
+    assert len({room_name(c.tool, c.model, 1, c.name) for c in contestants.values()}) == 21
     for contestant in contestants.values():
         if contestant.local:
             # A model on this machine has no cost.
@@ -36,7 +36,7 @@ def test_the_contestants_of_the_repository() -> None:
             # The id with the effort level at its end gets the same price.
             assert equivalent_cost(tokens, [contestant.model_id + "-xhigh"], prices) is not None, contestant.name
     assert [name for name, contestant in contestants.items() if contestant.local] == [
-        "local-v4.1-flash-1214", "local-muse-1.5-30b",
+        "local-v4.1-flash-1214", "local-qwen4-35b", "local-muse-1.5-30b",
     ]  # fmt: skip
 
 
