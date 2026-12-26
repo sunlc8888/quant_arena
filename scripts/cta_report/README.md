@@ -51,6 +51,5 @@ Do not run a part by itself.
 
 ## The older reports
 
-`reports/cta_final_report.html` and `reports/cta_final_report_v2.html` are older
-versions. This generator does not write them. They show the results of 2026-12-25,
-before the two retakes of 2026-12-26.
+The repository does not keep the first and the second version of the report. This
+generator does not write them.

@@ -1,14 +1,17 @@
 # Generator of the neutral report
 
-This folder builds `reports/neutral_final_report.html`, the report of the challenge
-`crypto_neutral_v1`. The generator reads the results. It does not change a file of the
-platform or a result.
+This folder builds the report of the challenge `crypto_neutral_v1`. The generator reads
+the results. It does not change a file of the platform or a result.
 
 ## How to build the report
 
 ```bash
-scripts/neutral_report/build.sh
+scripts/neutral_report/build.sh v2
 ```
+
+This command writes `reports/neutral_final_report_v2.html`, the file that the repository
+keeps. Without the argument, the script writes the first format of the report to
+`reports/neutral_final_report.html`. The repository does not keep that file.
 
 The script writes the report again. It uses a temporary folder for the files between
 the steps, and it removes that folder at the end.

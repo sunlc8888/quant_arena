@@ -1841,6 +1841,23 @@ v3 报告的改动：
 
 本地有一个备份标签 `local-backup-do-not-push`，它指向旧的 `895af61`。旧的 commit 带原来的邮箱，所以不要推送这个标签，也不要用 `git push --tags`。
 
+### 13.43 删除旧报告，以及公开内容的检查（2026-12-26）
+
+你删除了 4 个报告文件：`reports/cta_final_report.html`、`reports/cta_report_v2_review.md`、`reports/neutral_final_report.html` 和 `reports/neutral_report_review.md`。`reports/` 现在只有三份报告：
+
+- `cta_final_report_v3.html`：CTA 考题的报告。
+- `neutral_final_report_v2.html`：中性考题的报告。
+- `quant_arena_champion_report.html`：综合报告。它只链接上面两份报告。
+
+你还要求检查仓库里有没有不必要的过程文件和隐私内容。检查的结果：
+
+- **过程文件：** `scripts/` 里的每个脚本和总结文件都被一个生成脚本使用。仓库里没有备份文件、补丁脚本和临时文件。过程的内容只在这份方案的第 13 节。
+- **路径：** 代码和测试里的绝对路径都是示例路径（`/home/user/...` 和 `/Users/x/...`）。没有本机的用户名。
+- **其他：** 没有密钥、邮箱地址、会话编号和内网地址。
+- **一处修改：** 13.41 节里原来有本机模型的完整编号。它不是必要的信息，已经去掉。
+
+两个生成脚本的说明也改了：CTA 的说明不再提旧版报告；中性的说明写明仓库保留的是 `build.sh v2` 生成的文件。
+
 ## 14. 二期
 
 - 美股：Nautilus 的 `Equity` 标的，加一个数据源、一份交易日历和一个费率模型。
